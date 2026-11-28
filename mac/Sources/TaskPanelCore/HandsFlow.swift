@@ -62,14 +62,26 @@ public enum HandsGate {
     // Only a request that runs may act. One that ended or waits for the person sends nothing.
     return run.active && run.state == "running" ? nil : (.runNotRunning, .refused)
   }
-  /// The guard of the keyboard counts in a check of `command` (`keyboardHidden`). `begun`: the command passed the
-  /// checks at its start (`before_command`). A transition (`HandCommand.isTransition`) reads the guard at its start
-  /// only. There a refusal is clean: nothing was said, shown or sent, and the worker names the app. During it, the
-  /// app that comes forward moves the keyboard, and it can be the app that guards it. A refusal then would leave a
-  /// result that is not known. Keys still never go while any app guards the keyboard: the shortcut of a desktop
-  /// switch reads the guard again right before it goes (`HandsInput.keysGuarded`). Every other command reads the
-  /// guard before each event.
+  /// The guard of the keyboard counts in a check of `command` (`keyboardHidden`). `begun`: the effect of a transition
+  /// (`HandCommand.isTransition`) begins now (`transition`). A transition reads the guard at its start, and in the last
+  /// check after the glide of the cursor. There a refusal is clean: nothing was done, and the worker names the app.
+  /// During the effect, the app that comes forward moves the keyboard, and it can be the app that guards it. A refusal
+  /// then would leave a result that is not known. Keys still never go while any app guards the keyboard: the shortcut
+  /// of a desktop switch reads the guard again right before it goes (`HandsInput.keysGuarded`). Every other command
+  /// reads the guard before each event.
   public static func guardCounts(_ command: HandCommand, begun: Bool) -> Bool { !(begun && command.isTransition) }
+  /// The steps of a transition (`HandCommand.isTransition`), in their order. The guided cursor says the label (`say`).
+  /// The last check (`check`) reads Stop, the person, the session, the guard of the keyboard and the service: a
+  /// refusal there is clean. Only then does the guard leave the checks (`leaveGuard`, see `guardCounts`), right before
+  /// the effect (`effect`): the app comes forward, the address opens, the app is told to quit, or the shortcut of the
+  /// switch goes.
+  @MainActor public static func transition<T>(say: () async -> Void, check: () async -> HandError?, leaveGuard: () -> Void,
+                                              effect: () async -> Result<T, HandError>) async -> Result<T, HandError> {
+    await say()
+    if let refusal = await check() { return .failure(refusal) }
+    leaveGuard()
+    return await effect()
+  }
   /// The result says that the person took the Mac: the worker then pauses and asks. Without the tap nobody
   /// listened, so nothing is said about the person.
   public static func interrupted(watching: Bool, personActed: Bool, keyboardHidden: Bool) -> Bool {

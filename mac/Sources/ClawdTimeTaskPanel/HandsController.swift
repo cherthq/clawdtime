@@ -386,13 +386,12 @@ import TaskPanelCore
     // then, and no input of any kind goes while the keys go to that app. The worker says which app guards it.
     if mutates, keyboardHidden() { _ = refuse(.refused, .keyboardHidden, at: "before_command"); return heldForKeyboard(seq) }
     // A transition (open_app, open_url, quit_app, a desktop switch) passes here all the checks that do not depend on
-    // its own progress, before anything is said, shown or sent: a refusal is then clean. During it the app that comes
-    // forward moves the keyboard, so the guard no longer counts (`HandsGate.guardCounts`).
+    // its own progress, before anything is said, shown or sent: a refusal is then clean. The guard counts again in its
+    // last check after the glide, and leaves the checks right before its effect (`HandsGate.transition`).
     if command.isTransition {
       guard sessionOpen else { return .failure(seq, refuse(.refused, .sessionClosed, at: "before_command")) }
       guard input.watching else { return .failure(seq, refuse(.refused, .notWatching, at: "before_command")) }
     }
-    guardCounts = HandsGate.guardCounts(command, begun: true)
     presentation.begin(seq)
     let outcome = await act(command, sequence: seq, label: pending.label, accessibility: accessibility)
     // A look of the whole screen. The first one after the run started or went on after a pause for the person
@@ -495,28 +494,28 @@ import TaskPanelCore
         return .failure(.notFound)
       }
       defer { guide.rest() }
-      await say(label)
-      if let refusal = await lastCheck() { return .failure(refusal) }
-      switch await desktop.activate(url: app, windowTitle: window, allowed: { [self] in await lastCheck() },
-        observer: observer, pointer: { [self] in input.pointer }) {
-      case .success(let arrival):
-        resolvedApp = arrival.bundleID
-        return .success(arrival.observation)
-      case .failure(let error): return .failure(error)
+      return await transition(command, label) {
+        switch await desktop.activate(url: app, windowTitle: window, allowed: { [self] in await lastCheck() },
+          observer: observer, pointer: { [self] in input.pointer }) {
+        case .success(let arrival):
+          resolvedApp = arrival.bundleID
+          return .success(arrival.observation)
+        case .failure(let error): return .failure(error)
+        }
       }
     case .switchPreviousApp:
       defer { guide.rest() }
-      await say(label)
-      if let refusal = await lastCheck() { return .failure(refusal) }
-      return await desktop.switchPreviousApp(send: { [self] gate in await input.dispatchPreviousApp(allowed: gate) },
-        allowed: { [self] in await lastCheck() }, observer: observer, pointer: { [self] in input.pointer })
+      return await transition(command, label) {
+        await desktop.switchPreviousApp(send: { [self] gate in await input.dispatchPreviousApp(allowed: gate) },
+          allowed: { [self] in await lastCheck() }, observer: observer, pointer: { [self] in input.pointer })
+      }
     case .switchDesktop(let direction):
       defer { guide.rest() }
-      await say(label)
-      if let refusal = await lastCheck() { return .failure(refusal) }
-      return await desktop.switchDesktop(direction: direction, sequence: sequence, configuration: { [self] in input.desktopShortcuts() },
-        send: { [self] shortcut, gate in await input.dispatchDesktopShortcut(shortcut, allowed: gate) },
-        allowed: { [self] in await lastCheck() }, observer: observer, pointer: { [self] in input.pointer })
+      return await transition(command, label) {
+        await desktop.switchDesktop(direction: direction, sequence: sequence, configuration: { [self] in input.desktopShortcuts() },
+          send: { [self] shortcut, gate in await input.dispatchDesktopShortcut(shortcut, allowed: gate) },
+          allowed: { [self] in await lastCheck() }, observer: observer, pointer: { [self] in input.pointer })
+      }
     case .openURL(let text, let browser):
       // Only a web address. Another scheme can start a program or a call.
       guard let url = HandsTarget.webURL(text) else { return .failure(refuse(.refused, .badTarget, at: "open_url")) }
@@ -531,15 +530,15 @@ import TaskPanelCore
       }
       presentationTransition()
       defer { guide.rest() }
-      await say(label)
-      if let refusal = await lastCheck() { return .failure(refusal) }
-      desktop.invalidate()
-      guard let opener else { return NSWorkspace.shared.open(url) ? .success(nil) : .failure(.failed) }
-      // The app takes the address itself: no key goes out, and the address bar is not touched.
-      do {
-        _ = try await NSWorkspace.shared.open([url], withApplicationAt: opener, configuration: NSWorkspace.OpenConfiguration())
-        return .success(nil)
-      } catch { return .failure(.failed) }
+      return await transition(command, label) {
+        desktop.invalidate()
+        guard let opener else { return NSWorkspace.shared.open(url) ? .success(nil) : .failure(.failed) }
+        // The app takes the address itself: no key goes out, and the address bar is not touched.
+        do {
+          _ = try await NSWorkspace.shared.open([url], withApplicationAt: opener, configuration: NSWorkspace.OpenConfiguration())
+          return .success(nil)
+        } catch { return .failure(.failed) }
+      }
     case .quitApp(let name):
       guard let safe = HandsTarget.appName(name) else { return .failure(refuse(.refused, .badTarget, at: "quit_app")) }
       guard case .success(let url) = Self.application(named: safe) else { return .failure(.notFound) }
@@ -549,18 +548,18 @@ import TaskPanelCore
         $0.activationPolicy == .regular && $0.processIdentifier != getpid() && $0.bundleURL?.resolvingSymlinksInPath().path == path
       }) else { return .failure(.notFound) }
       defer { guide.rest() }
-      await say(label)
-      if let refusal = await lastCheck() { return .failure(refusal) }
-      presentationTransition()
-      desktop.invalidate()
-      // The polite quit, as the app's own Quit: no key goes out, and nothing is forced. An app that asks
-      // about work that is not saved stays, and the worker then looks at what it asks.
-      guard app.terminate() else { return .failure(.failed) }
-      for _ in 0..<20 {
-        if app.isTerminated { return .success(nil) }
-        try? await Task.sleep(nanoseconds: 150_000_000)
+      return await transition(command, label) {
+        presentationTransition()
+        desktop.invalidate()
+        // The polite quit, as the app's own Quit: no key goes out, and nothing is forced. An app that asks
+        // about work that is not saved stays, and the worker then looks at what it asks.
+        guard app.terminate() else { return .failure(.failed) }
+        for _ in 0..<20 {
+          if app.isTerminated { return .success(nil) }
+          try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        return app.isTerminated ? .success(nil) : .failure(.failed)
       }
-      return app.isTerminated ? .success(nil) : .failure(.failed)
     case .wait:
       return .success(nil)
     }
@@ -661,6 +660,13 @@ import TaskPanelCore
   private func waitForRoom() async {
     let began = Date()
     while !pet.roomMade, !stop.stopped, Date().timeIntervalSince(began) < PetLayout.roomWait { await pause(1.0 / 120) }
+  }
+  /// A transition (`HandsGate.transition`): the cursor says `label`, the last check runs with the guard of the keyboard,
+  /// and the guard leaves the checks right before `effect`, which moves the keyboard to another app.
+  private func transition(_ command: HandCommand, _ label: String,
+                          effect: () async -> Result<Observation?, HandError>) async -> Result<Observation?, HandError> {
+    await HandsGate.transition(say: { await say(label) }, check: { await lastCheck() },
+                               leaveGuard: { guardCounts = HandsGate.guardCounts(command, begun: true) }, effect: effect)
   }
   /// A command with no place of its own, such as opening an app: the cursor says it where it is.
   private func say(_ label: String) async {

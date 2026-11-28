@@ -192,6 +192,34 @@ final class KeyboardGuardTests: XCTestCase {
     }
   }
 
+  /// The guided cursor says the label of a transition, and the last check reads the service. That takes a moment, and
+  /// an app can guard the keyboard in it. So the guard counts in that last check, where a refusal is still clean, and
+  /// leaves the checks only right before the effect: the app comes forward, the address opens, the app is told to
+  /// quit, or the shortcut of the switch goes.
+  @MainActor func testATransitionReadsTheGuardOfTheKeyboardUntilRightBeforeItsEffect() async {
+    for command in transitions {
+      var steps: [String] = []
+      var counts = true
+      var guardOn = true
+      func run() async -> Result<Int, HandError> {
+        await HandsGate.transition(
+          say: { steps.append("say \(counts)") },
+          check: { steps.append("check \(counts)"); return counts && guardOn ? .refused : nil },
+          leaveGuard: { counts = HandsGate.guardCounts(command, begun: true) },
+          effect: { steps.append("effect \(counts)"); return .success(1) })
+      }
+      // An app guards the keyboard during the glide: the last check refuses, and nothing is done.
+      let held = await run()
+      XCTAssertEqual(held, .failure(.refused), command.kind)
+      XCTAssertEqual(steps, ["say true", "check true"], command.kind)
+      // No guard: the guard leaves the checks right before the effect, and the checks during it.
+      steps = []; counts = true; guardOn = false
+      let done = await run()
+      XCTAssertEqual(done, .success(1), command.kind)
+      XCTAssertEqual(steps, ["say true", "check true", "effect false"], command.kind)
+    }
+  }
+
   // MARK: the holder in the IORegistry
 
   func testTheHolderIsReadFromTheEntryOfThisConsoleSession() {
