@@ -58,6 +58,8 @@ struct HandsDisplay {
     let app = appOverride ?? frontApp
     let pid = accessibility ? app?.processIdentifier : nil
     let bounds = CGRect(x: 0, y: 0, width: map.width, height: map.height)
+    // The picture and the walk of the tree begin now: what the look shows is the screen from this time on.
+    let readBegan = ProcessInfo.processInfo.systemUptime
     // A look that reads elements again walks no tree, and its elements are those it read again.
     let targets = reread, walks = elements && targets.isEmpty
     async let taken: Picture? = image ? capture(display, keepImage: walks) : nil
@@ -114,8 +116,15 @@ struct HandsDisplay {
       app: .init(name: ElementCleaner.line(appName, limit: 120), bundleId: ElementCleaner.line(app?.bundleIdentifier ?? "", limit: 200),
                  window: ElementCleaner.line(window)),
       elements: found, image: picture?.base64, imageWidth: picture?.width, imageHeight: picture?.height)
+    reads.append((seen.at, readBegan))
+    if reads.count > 8 { reads.removeFirst(reads.count - 8) }
     return .success(seen)
   }
+  /// When the last looks began to read the screen (system uptime), by the time of their observation.
+  private var reads: [(at: Double, began: Double)] = []
+  /// When the look that gave `seen` began to read the screen: its picture and its walk of the tree start then. Nil
+  /// when no recent look of this observer gave it.
+  func readBegan(of seen: Observation) -> Double? { reads.first(where: { $0.at == seen.at })?.began }
 
   /// A closer look: a picture of one part of the main display, `width` by `height` pixels, with ClawdTime's own
   /// windows left out. The observation names the app in front and has no elements: they are those of the last look.

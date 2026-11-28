@@ -169,12 +169,17 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     readUnseenKeys()
     owner.begin(at: time, input: input); submittedInput = false
   }
-  /// The command that began at `began` and ended at `ended` gave a look of the screen. Only the first look after the
-  /// run started or went on forgives the person's input, up to its end.
-  func looked(began: Double, ended: Double) { owner.looked(began: began, ended: ended) }
+  /// The command that began at `began` gave a look of the screen, which read the screen at `captured`. Only the first
+  /// look after the run started or went on forgives the person's input, up to `captured`.
+  func looked(began: Double, captured: Double) { owner.looked(began: began, captured: captured) }
+  /// The hands read that the run waits for the person.
+  func paused() { owner.paused(at: now) }
+  /// The person sent words or a decision from the chat of this Mac.
+  func answeredHere() { owner.answeredHere(at: now) }
   /// What the service says about the run changed (`HandsRunWatch`). A new run: what the tap saw before does not
-  /// count, and a tap that listens already listens from now. A new run, and a run that goes on after a pause for the
-  /// person: the person's input up to now was the request or the answer, and the next look forgives the input before it.
+  /// count, and a tap that listens already listens from now. A new run, and a run that goes on after a pause that the
+  /// person answered in the chat of this Mac: the person's input up to now was the request or the answer. The next look
+  /// forgives the input up to the time when it read the screen.
   func runChanged(_ change: HandsRunWatch.Change) {
     switch change {
     case .same: return

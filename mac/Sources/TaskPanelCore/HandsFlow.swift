@@ -95,14 +95,15 @@ public enum HandsGate {
 /// When the person moves the mouse or presses a key during a run, the worker pauses and asks. So the person's input
 /// during a run holds the next command that sends input, also between two commands and after a check look: the
 /// screen may not be what the worker saw, and the person can still use the Mac. Two things forgive it. First, the
-/// read of the run state that shows a new run (`started`) or a run that goes on after a pause for the person
-/// (`resumed`): the person's input up to that read was the request or the answer, for example the yes for an action
-/// that the worker then sends with no look. Second, the first look of the whole screen after that read: it shows what
-/// the person did before it, and it forgives the input during it too, up to its end: the key-up of Return of the
-/// request, or a hand back on the trackpad after the answer. Input after the read and before that look still holds an
-/// input, and input after the end of that look counts. A pause that ended by itself with the owner's trust
-/// (`resumedByTime`) had no answer, and the person may still use the Mac: its read forgives nothing, and the first
-/// look forgives only the input before its start. Only the run state from the service tells a resume
+/// read of the run state that shows a new run (`started`), or a run that goes on after a pause that the person
+/// answered in the chat of this Mac (`resumed`, `answeredHere`): the person's input up to that read was the request or
+/// the answer, for example the yes for an action that the worker then sends with no look. An answer by a call or by
+/// iMessage says nothing of the input at this Mac, so that read forgives nothing. Second, the first look of the whole
+/// screen after that read: it forgives the input up to the time when it read the screen (`looked`). Its picture is
+/// taken then, and the walk of the tree and the text recognition come after it. Input after the read and before that
+/// look still holds an input, and input after that look read the screen counts. A pause that ended by itself with the
+/// owner's trust (`resumedByTime`) had no answer, and the person may still use the Mac: its read forgives nothing, and
+/// the first look forgives only the input before its start. Only the run state from the service tells a resume
 /// (`HandsRunWatch`), never a time. A command that sends nothing (a look, a wait, a closer picture) says only what
 /// happened during it.
 ///
@@ -135,6 +136,10 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   private var starting = true
   /// The person started the run or answered its pause. False when the pause ended by itself (`resumedByTime`).
   private var answered = true
+  /// When the hands first read that the run waits for the person, in this pause (`paused`).
+  private var pausedAt: Double?
+  /// When the person last sent words or a decision from the chat of this Mac (`answeredHere`).
+  private var answerHere: Double?
   /// The person's input at or before this time never counts: the read of a new run or of a resume (`resumed`). No
   /// slack: the person was asking or answering up to then.
   private var forgiven: Double?
@@ -191,10 +196,18 @@ public struct HandsOwnerWatch: Equatable, Sendable {
     commandInput = input
     acted = input && lastInput != nil
   }
-  /// The command that began at `began` and ended at `ended` gave a look of the whole screen. Only the first look after
-  /// the run started or went on forgives: the person's input up to its end. The look then says nothing of the person,
-  /// and the worker does not pause for that input. With no `ended`, the look took no time.
-  public mutating func looked(began: Double, ended: Double? = nil) {
+  /// The command that began at `began` gave a look of the whole screen, which began to read the screen at `captured`:
+  /// its picture is taken then. Only the first look after the run started or went on forgives: the person's input up to
+  /// `captured`. The look then says nothing of that input, and the worker does not pause for it. Input after
+  /// `captured` counts. With no `captured`, the look read the screen at `began`.
+  /// The hands read at `time` that the run waits for the person: a pause, a question, a yes for an action.
+  public mutating func paused(at time: Double) { if pausedAt == nil, time.isFinite { pausedAt = time } }
+  /// The person sent words or a decision from the chat of this Mac at `time`, for example the yes of a question.
+  public mutating func answeredHere(at time: Double) {
+    guard time.isFinite else { return }
+    answerHere = max(answerHere ?? time, time)
+  }
+  public mutating func looked(began: Double, captured: Double? = nil) {
     guard starting, began.isFinite else { return }
     starting = false
     from = max(from ?? began, began)
@@ -203,17 +216,21 @@ public struct HandsOwnerWatch: Equatable, Sendable {
       if let lastInput, lastInput < began - Self.slack { self.lastInput = nil }
       return
     }
-    forgive(upTo: max(began, ended.flatMap { $0.isFinite ? $0 : nil } ?? began))
+    forgive(upTo: max(began, captured.flatMap { $0.isFinite ? $0 : nil } ?? began))
   }
-  /// The hands read at `time` that the run waited for the person and goes on now (`HandsRunWatch`). The person's input
-  /// up to then was the answer: it no longer counts. Input after it counts until the next look of the screen.
+  /// The hands read at `time` that the run waited for the person and goes on now (`HandsRunWatch`). When the person
+  /// answered in the chat of this Mac after the pause began (`answeredHere`), their input up to then was the answer:
+  /// it no longer counts. An answer by a call or by iMessage forgives nothing here. Input after the read counts until
+  /// the next look of the screen.
   public mutating func resumed(at time: Double) {
     starting = true; answered = true
-    forgive(upTo: time)
+    let here = pausedAt.map { (answerHere ?? -.infinity) >= $0 } ?? false
+    pausedAt = nil; answerHere = nil
+    if here { forgive(upTo: time) }
   }
   /// The run goes on after a pause that ended by itself with the owner's trust: nobody answered, and the person may
   /// still use the Mac. The input up to now still counts. The next look forgives only the input before its start.
-  public mutating func resumedByTime() { starting = true; answered = false }
+  public mutating func resumedByTime() { starting = true; answered = false; pausedAt = nil; answerHere = nil }
   /// The person's input up to `time` no longer counts.
   private mutating func forgive(upTo time: Double) {
     guard time.isFinite else { return }
@@ -225,7 +242,7 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   public mutating func started(at time: Double, listening: Bool) {
     forget()
     if listening { listen(at: time) }
-    resumed(at: time)
+    forgive(upTo: time)
   }
   /// The hands posted an event of their own at `time`, just after it went. `key`: a key or a modifier.
   public mutating func posted(at time: Double, key: Bool) {

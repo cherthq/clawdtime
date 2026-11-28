@@ -149,9 +149,11 @@ final class OwnerInputTests: XCTestCase {
     watch.listen(at: 0)
     watch.begin(at: 1, input: false)
     watch.looked(began: 1)
-    // The worker asks for a yes to quit an app. The person moves the mouse to Yes and clicks it.
+    // The worker asks for a yes to quit an app. The person moves the mouse to Yes in the chat of this Mac and clicks it.
+    watch.paused(at: 2)
     watch.saw(at: 5)
     watch.saw(at: 5.4)
+    watch.answeredHere(at: 5.4)
     // The run goes on: the hands read it at 5.45 s with quit_app.
     watch.resumed(at: 5.45)
     watch.begin(at: 5.46, input: true)
@@ -179,9 +181,11 @@ final class OwnerInputTests: XCTestCase {
     XCTAssertTrue(watch.saw(at: 10.2))
   }
 
-  /// The Return key-up of the request, or a hand back on the trackpad after the answer, often comes during the first
-  /// look. That look forgives the person's input up to its end, so it does not make the worker pause and ask.
-  func testInputDuringTheFirstLookAfterTheResumeIsForgivenAtItsEnd() {
+  /// The picture of a look is taken at its start. The walk of the tree, the text recognition and the second read of
+  /// the surface come after it, so the picture may not show input in that time. The first look after a start or a
+  /// resume forgives the input up to the time when it read the screen, and no later. For open_app or a switch that is
+  /// the look of the arrival, long after the start of the command.
+  func testTheFirstLookAfterTheResumeForgivesOnlyUpToItsCapture() {
     var watch = HandsOwnerWatch()
     watch.listen(at: 0)
     watch.begin(at: 1, input: false)
@@ -189,26 +193,64 @@ final class OwnerInputTests: XCTestCase {
     watch.saw(at: 2)
     watch.resumed(at: 4)
     watch.begin(at: 5, input: false)
-    XCTAssertTrue(watch.saw(at: 5.2), "a hand back on the trackpad during the look")
-    watch.looked(began: 5, ended: 5.5)
-    XCTAssertFalse(watch.acted, "the look says nothing of the person")
+    XCTAssertTrue(watch.saw(at: 5.02), "a hand back on the trackpad before the capture")
+    watch.looked(began: 5, captured: 5.05)
+    XCTAssertFalse(watch.acted, "the picture shows it")
     watch.begin(at: 6, input: true)
     XCTAssertFalse(watch.acted)
-    // Input after the end of that look counts, and the next look forgives nothing.
-    XCTAssertTrue(watch.saw(at: 6.1))
-    watch.begin(at: 7, input: false)
-    watch.looked(began: 7, ended: 7.4)
-    watch.begin(at: 8, input: true)
-    XCTAssertTrue(watch.acted)
-    // A new run: the key-up of Return in the chat comes during the first look.
-    var start = HandsOwnerWatch()
-    start.started(at: 10, listening: true)
-    start.begin(at: 10.01, input: false)
-    XCTAssertTrue(start.saw(at: 10.08, mark: 0, hidIdle: 0))
-    start.looked(began: 10.01, ended: 10.4)
-    XCTAssertFalse(start.acted)
-    start.begin(at: 11, input: true)
-    XCTAssertFalse(start.acted, "the first input of the run")
+    // Input during the walk of the tree, after the capture, counts: the worker pauses.
+    var walk = HandsOwnerWatch()
+    walk.listen(at: 0)
+    walk.resumed(at: 4)
+    walk.begin(at: 5, input: false)
+    XCTAssertTrue(walk.saw(at: 5.3))
+    walk.looked(began: 5, captured: 5.05)
+    XCTAssertTrue(walk.acted)
+    walk.begin(at: 6, input: true)
+    XCTAssertTrue(walk.acted)
+    // open_app began at 10 s, and the look of the arrival read the screen at 11.2 s.
+    var open = HandsOwnerWatch()
+    open.started(at: 9.9, listening: true)
+    open.begin(at: 10, input: true)
+    XCTAssertTrue(open.saw(at: 11))
+    open.looked(began: 10, captured: 11.2)
+    XCTAssertFalse(open.acted, "the look of the arrival shows it")
+    XCTAssertTrue(open.saw(at: 11.5), "after that look read the screen")
+  }
+
+  /// The person answered the pause by a call or by iMessage, not in the chat of this Mac: the input at this Mac up to
+  /// the read was no answer. Only the first look forgives it, up to its capture.
+  func testAResumeAnsweredFromAnotherPlaceForgivesNothingAtTheRead() {
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    watch.begin(at: 1, input: false)
+    watch.looked(began: 1)
+    watch.paused(at: 2)
+    watch.saw(at: 4)
+    watch.resumed(at: 5)
+    watch.begin(at: 5.1, input: true)
+    XCTAssertTrue(watch.acted, "quit_app with no look waits for the person")
+    watch.begin(at: 6, input: false)
+    watch.looked(began: 6, captured: 6.02)
+    watch.begin(at: 7, input: true)
+    XCTAssertFalse(watch.acted)
+    // A message from the chat of this Mac before the pause began is no answer to it.
+    var early = HandsOwnerWatch()
+    early.listen(at: 0)
+    early.answeredHere(at: 1.5)
+    early.paused(at: 2)
+    early.saw(at: 4)
+    early.resumed(at: 5)
+    early.begin(at: 5.1, input: true)
+    XCTAssertTrue(early.acted)
+    // With no pause read, nothing says where the answer came from.
+    var unread = HandsOwnerWatch()
+    unread.listen(at: 0)
+    unread.saw(at: 4)
+    unread.answeredHere(at: 4.5)
+    unread.resumed(at: 5)
+    unread.begin(at: 5.1, input: true)
+    XCTAssertTrue(unread.acted)
   }
 
   /// With the owner's trust a pause ends by itself, and nobody answered it: the person may still use the Mac. The
@@ -227,7 +269,7 @@ final class OwnerInputTests: XCTestCase {
     // Input during the first look counts: the worker pauses again.
     watch.begin(at: 21, input: false)
     XCTAssertTrue(watch.saw(at: 21.2))
-    watch.looked(began: 21, ended: 21.5)
+    watch.looked(began: 21, captured: 21.05)
     XCTAssertTrue(watch.acted)
     watch.begin(at: 22, input: true)
     XCTAssertTrue(watch.acted)
@@ -239,11 +281,13 @@ final class OwnerInputTests: XCTestCase {
     quiet.saw(at: 2)
     quiet.resumedByTime()
     quiet.begin(at: 30, input: false)
-    quiet.looked(began: 30, ended: 30.4)
+    quiet.looked(began: 30, captured: 30.05)
     quiet.begin(at: 31, input: true)
     XCTAssertFalse(quiet.acted)
-    // A later resume by the person forgives up to its read again.
+    // A later resume that the person answered in the chat of this Mac forgives up to its read again.
+    quiet.paused(at: 31.5)
     quiet.saw(at: 32)
+    quiet.answeredHere(at: 32.5)
     quiet.resumed(at: 33)
     quiet.begin(at: 33.1, input: true)
     XCTAssertFalse(quiet.acted)

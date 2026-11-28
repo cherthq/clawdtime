@@ -108,6 +108,9 @@ import TaskPanelCore
   var onRunStarted: (() -> Void)?
   /// A run of these hands is in view, with its bar and Stop.
   var running: Bool { live }
+  /// The person sent words or a decision from the chat of this Mac: at a pause, the input at this Mac up to the
+  /// resume was the answer (`HandsOwnerWatch.answeredHere`).
+  func answeredHere() { input.answeredHere() }
   /// True when these hands do the computer work of the service. The panel then keeps its chat open
   /// on a sent message: `onRunStarted` closes it when a run really starts.
   private(set) var engine = false
@@ -256,6 +259,7 @@ import TaskPanelCore
     // Only here, between two commands: the person's input of the run holds the next input until the run goes on
     // after a pause for the person, or a new run begins.
     input.runChanged(runs.read(next.run, resumedByTime: resumedByTime))
+    if next.run.active, next.run.state == "waiting_for_person" { input.paused() }
     stop.observe(active: active)
     if !stop.stopped { input.halted = false }
     guard active else { quiet(); return }
@@ -395,10 +399,10 @@ import TaskPanelCore
     presentation.begin(seq)
     let outcome = await act(command, sequence: seq, label: pending.label, accessibility: accessibility)
     // A look of the whole screen. The first one after the run started or went on after a pause for the person
-    // forgives the person's input up to its end, so it is read before what the result says of the person. A closer
-    // picture shows one part only, so it is no such look.
-    if case .success(let seen) = outcome, seen != nil, !command.isZoom {
-      input.looked(began: began, ended: ProcessInfo.processInfo.systemUptime)
+    // forgives the person's input up to the time when it read the screen, so it is read before what the result says
+    // of the person. A closer picture shows one part only, so it is no such look.
+    if case .success(let seen) = outcome, let seen, !command.isZoom {
+      input.looked(began: began, captured: observer.readBegan(of: seen) ?? began)
     }
     // Without the tap nobody listened, so nothing is said about the person.
     let interrupted = HandsGate.interrupted(watching: input.watching, personActed: input.personActed, keyboardHidden: keyboardHeld)
