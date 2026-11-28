@@ -22,9 +22,12 @@ import TaskPanelCore
 /// - After the glide and just before the event, Stop is read once more: at this
 ///   Mac and at the service. If the person moved the mouse or pressed a key in
 ///   that time, nothing is sent and the worker asks.
-/// - While macOS guards the keyboard (Secure Event Input), the tap sees none of
-///   the person's keys, and so no Escape held for Stop. No input of any kind goes
-///   then, the bar says why, and the worker asks.
+/// - While an app guards the keyboard (Secure Event Input), the tap sees none of
+///   the person's keys, and so no Escape held for Stop. When the keys go to that app
+///   (it is in front, it is ClawdTime, or it cannot be told), no input of any kind
+///   goes, the bar names the app and what to do, and the worker says so. When an app
+///   in the background keeps the guard on (a leak), the hands go on: the tap sees the
+///   mouse, and the HID system tells when a key went down, which holds the input.
 /// - The worker's picture leaves the mascot out, so it may act on a field under
 ///   the mascot. Before a pointing command or typed text there, the mascot, its
 ///   bar and its bubble go to a free corner, and the event waits until they are there.
@@ -78,9 +81,13 @@ import TaskPanelCore
     return CursorPace.choose(setting: nil, recording: recording.recording, shownOnCall: false)
   }
   private var inputRefusal: HandError?
-  /// macOS guarded the keyboard during this command, as it does for a password field. The tap then saw none of
-  /// the person's keys, Escape held for Stop among them, so the person counts as one who holds the keyboard.
+  /// The keyboard was guarded during this command (`KeyboardGuard.guarded`), as for a password field. The tap then saw
+  /// none of the person's keys, Escape held for Stop among them, so the person counts as one who holds the keyboard.
   private var keyboardHeld = false
+  /// The last guarded keyboard of this command: its state, and the name and bundle identifier of the app that guards it.
+  private var heldGuard: (state: KeyboardGuard, name: String?, bundleID: String?)?
+  /// The guard of the last refusal of this command, when a guarded keyboard refused it. It goes out with the result.
+  private var guardRefusal: (state: KeyboardGuard, name: String?, bundleID: String?)?
   /// What the bar says after a command that the hands held back for the person, until the next command.
   private var heldDetail: String?
   /// The app that the name of the last open_app stood for. It goes out with the result.
@@ -190,7 +197,7 @@ import TaskPanelCore
             // Exactly one POST for this number. A failure is not sent again: the
             // worker reads a missing answer as an unknown outcome. What the command
             // cost goes with it, as numbers only.
-            do { try await client.handsResult(result, cost: self.cost) }
+            do { try await client.handsResult(result, cost: self.cost, keyboard: self.keyboardHeader(for: result)) }
             catch { self.presentation.reset(); self.desktop.invalidate() } // No replay; disconnected history is no longer usable.
             self.showBar()
           }
@@ -291,15 +298,32 @@ import TaskPanelCore
     return result
   }
   /// Writes to the trace of the hands that `check` refused at `site`, and gives `error`. With the trace off it only
-  /// gives `error`.
+  /// gives `error`. A refusal for a guarded keyboard is kept for the header of the result.
   private func refuse(_ error: HandError, _ check: HandsCheck, at site: StaticString) -> HandError {
-    input.trace?.refusal(check, site: site, command: input.traceCommand?.kind, seq: input.traceCommand?.seq,
-                         at: ProcessInfo.processInfo.systemUptime)
+    guardRefusal = check == .keyboardHidden ? heldGuard ?? (.unknown, nil, nil) : nil
+    if let trace = input.trace {
+      // The state of the guard and the bundle identifier of its app only: never its name.
+      var keyboard: (state: KeyboardGuard, bundleID: String?)?
+      if check == .keyboardHidden, let guardRefusal { keyboard = (guardRefusal.state, guardRefusal.bundleID) }
+      if check == .secureFocus {
+        let read = input.keyboardGuard()
+        if read.state != .off { keyboard = (read.state, read.holder?.bundleIdentifier) }
+      }
+      trace.refusal(check, site: site, command: input.traceCommand?.kind, seq: input.traceCommand?.seq,
+                    at: ProcessInfo.processInfo.systemUptime, keyboard: keyboard?.state, holder: keyboard?.bundleID)
+    }
     return error
+  }
+  /// The header of a result that a guarded keyboard held back: the state and the name of the app that guards it.
+  /// The worker then says which app guards the keyboard and what to do, not that the person used the Mac.
+  private func keyboardHeader(for result: HandResult) -> String? {
+    guard !result.ok, result.error == .refused, let guardRefusal else { return nil }
+    return KeyboardGuard.headerValue(guardRefusal.state, holderName: guardRefusal.name)
   }
 
   private func performCommand(_ pending: HandsNext.Pending) async -> HandResult {
     let seq = pending.seq, command = pending.command
+    heldGuard = nil; guardRefusal = nil
     // What this command costs counts from zero, also when it ends before it begins.
     observer.spent = HandsCost(); glided = nil
     remoteCheckAt = nil
@@ -333,15 +357,15 @@ import TaskPanelCore
       presentation.reset()
       return .failure(seq, refuse(.refused, .personActed, at: "before_command"), interrupted: true)
     }
-    // While macOS guards the keyboard the tap sees none of the person's keys, Escape held among them. No input of
-    // any kind goes then: the person holds the keyboard, and the worker asks.
+    // While the keys go to an app that guards them, the tap sees none of the person's keys, Escape held among them.
+    // No input of any kind goes then, and the worker says which app guards the keyboard.
     if mutates, keyboardHidden() { _ = refuse(.refused, .keyboardHidden, at: "before_command"); return heldForKeyboard(seq) }
     presentation.begin(seq)
     let outcome = await act(command, sequence: seq, label: pending.label, accessibility: accessibility)
     // Without the tap nobody listened, so nothing is said about the person.
     let interrupted = HandsGate.interrupted(watching: input.watching, personActed: input.personActed, keyboardHidden: keyboardHeld)
     if interrupted { presentation.reset() }
-    if keyboardHeld, input.watching { heldDetail = HandsGate.keyboardHiddenDetail; showBar() }
+    if keyboardHeld, input.watching { heldDetail = KeyboardGuard.detail(heldGuard?.state ?? .unknown, holderName: heldGuard?.name); showBar() }
     switch outcome {
     case .success(let seen):
       // A look of the whole screen: the next input rests on it, and the person's input before it no longer counts.
@@ -407,7 +431,7 @@ import TaskPanelCore
       switch await input.type(text, allowed: { [self] in await mayType() }) {
       case .done: return .success(nil)
       case .stopped: return .failure(inputFailure())
-      case .refused: return .failure(refuse(.refused, .inputCut, at: "typing"))
+      case .refused: return .failure(keyboardHidden() ? refuse(.refused, .keyboardHidden, at: "typing") : refuse(.refused, .inputCut, at: "typing"))
       }
     case .key(let combo):
       guard let keys = KeyCombo.parse(combo), input.keyIsPermitted(keys) else { return .failure(refuse(.refused, .keyNotPermitted, at: "key")) }
@@ -548,17 +572,20 @@ import TaskPanelCore
     remoteCheckAt = refusal == nil ? Date() : nil
     return refusal.map { refuse($0.error, $0.check, at: "service_check") }
   }
-  /// macOS guards the keyboard now (Secure Event Input). Each time it does during a command, the command counts as
-  /// held back for the person.
+  /// The keyboard is guarded now: an app guards it (Secure Event Input) and the keys go to that app
+  /// (`KeyboardGuard.guarded`). Each time it is during a command, the command counts as held back. An app in the
+  /// background that keeps the guard on is no guarded keyboard: `HandsInput.readUnseenKeys` then reads the keys.
   private func keyboardHidden() -> Bool {
-    guard input.secureInput else { return false }
+    let read = input.keyboardGuard()
+    guard read.state.guarded else { return false }
     keyboardHeld = true
+    heldGuard = (read.state, read.holder?.localizedName, read.holder?.bundleIdentifier)
     return true
   }
-  /// The answer to an input that waits while macOS guards the keyboard: nothing was sent, and the person holds it.
+  /// The answer to an input that waits for a guarded keyboard: nothing was sent. The bar names the app that guards it.
   private func heldForKeyboard(_ seq: Int) -> HandResult {
     presentation.reset()
-    if input.watching { heldDetail = HandsGate.keyboardHiddenDetail; showBar() }
+    if input.watching { heldDetail = KeyboardGuard.detail(heldGuard?.state ?? .unknown, holderName: heldGuard?.name); showBar() }
     return .failure(seq, .refused, interrupted: HandsGate.interrupted(watching: input.watching, personActed: input.personActed, keyboardHidden: true))
   }
 
@@ -704,12 +731,12 @@ import TaskPanelCore
     guard !Self.keyboardIsOwn else { _ = refuse(.refused, .keyboardOwn, at: "may_type"); return false }
     return true
   }
-  /// The field that has the keyboard is a password field: the Accessibility
-  /// tree says so, or macOS guards the keyboard as it does for one. An app that
-  /// does not name its fields is covered by the second sign. Either one is enough.
+  /// The field that has the keyboard is a password field: the Accessibility tree says so, or the keyboard is
+  /// guarded (`KeyboardGuard.focusIsSecure`). An app in the background that keeps the guard on does not block a field
+  /// that the tree says is no password field. When the tree cannot tell, any guard blocks the keys.
   private func focusIsSecure() async -> Bool {
     let secure = await Task.detached(priority: .userInitiated) { HandsTree.focusIsSecure() }.value
-    return secure == true || input.secureInput
+    return KeyboardGuard.focusIsSecure(tree: secure, keyboard: input.keyboardGuard().state)
   }
   /// While the worker runs, every window of this app has a sharing type that
   /// keeps it out of captures. The bar always has it. The guided cursor and its

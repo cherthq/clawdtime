@@ -10,9 +10,11 @@ import {
   handsChangeCheckMs,
   handsCostHeader,
   HandsTimeout,
+  handsKeyboardHeader,
   handsWaitLimitMs,
   PanelHands,
   parseHandsCost,
+  parseKeyboardGuard,
   type HandsClock,
 } from "../connectors/computer/panel-hands.js";
 import { handsNextSchema } from "../connectors/computer/ports.js";
@@ -31,7 +33,11 @@ import { createTaskApp } from "../src/control/task-app.js";
 import type { TaskDesktopService } from "../src/control/task-desktop-service.js";
 import type { TaskService } from "../src/control/task-service.js";
 import { DomainError } from "../src/storage/security.js";
-import { ScriptedPlanner } from "./connectors-computer-fixture.js";
+import {
+  observation,
+  ScriptedPlanner,
+  until,
+} from "./connectors-computer-fixture.js";
 
 /** A clock that moves only when the test moves it. */
 class TestClock implements HandsClock {
@@ -480,5 +486,125 @@ describe("the route of the next command, held", () => {
     expect(Date.now() - began).toBeLessThan(500);
     expect(answer.headers.get("x-clawdtime-hands-wait")).toBeNull();
     expect(handsNextSchema.parse(await answer.json()).command).toBeNull();
+  });
+});
+
+describe("the keyboard header of the panel", () => {
+  it("takes the guard and the name of the app, and nothing else", () => {
+    expect(handsKeyboardHeader).toBe("x-clawdtime-hands-keyboard");
+    expect(parseKeyboardGuard("guard=front;holder=Google%20Chrome")).toEqual({
+      kind: "front",
+      holder: "Google Chrome",
+    });
+    expect(parseKeyboardGuard("guard=unknown")).toEqual({ kind: "unknown" });
+    expect(parseKeyboardGuard("guard=own")).toEqual({ kind: "own" });
+    expect(parseKeyboardGuard("guard=front;holder=Caf%C3%A9%20App")).toEqual({
+      kind: "front",
+      holder: "Caf\u00e9 App",
+    });
+    // Signs that are not in the name of an app do not go into a reply.
+    expect(
+      parseKeyboardGuard("guard=front;holder=%3Cb%3EX%3C%2Fb%3E%0AY"),
+    ).toEqual({ kind: "front", holder: "b X b Y" });
+    expect(parseKeyboardGuard("guard=front;holder=%20%0A")).toEqual({
+      kind: "front",
+    });
+    for (const header of [
+      undefined,
+      null,
+      "",
+      "guard=leaked",
+      "guard=off",
+      "guard=front;holder=",
+      "guard=front;holder=%E0%A4%A",
+      "guard=front;holder=A B",
+      "guard=front;holder=A;holder=B",
+      "Guard=front",
+      `guard=front;holder=${"A".repeat(400)}`,
+    ])
+      expect(parseKeyboardGuard(header)).toBeNull();
+  });
+
+  it("goes from the route of the result to the worker, which names the app", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawdtime-computer-speed-"));
+    roots.push(home);
+    const hands = new PanelHands({ first: 1, timeoutMs: 5000 });
+    const said: string[] = [];
+    const worker = new ComputerWorker({
+      hands,
+      planner: new ScriptedPlanner([
+        { kind: "open_app", name: "Calculator" },
+        { kind: "done", summary: "Calculator is open." },
+      ]),
+      journal: new ComputerJournal(home),
+      notify: (text) => said.push(text),
+    });
+    const app = createTaskApp(
+      {} as TaskService,
+      "o".repeat(40),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      desktop,
+      undefined,
+      undefined,
+      undefined,
+      computerPort(worker, hands),
+    );
+    const authorization = `Bearer ${panel}`;
+    await worker.submit("r1", "Open Calculator");
+    let after = 0;
+    for (let reads = 0; reads < 10; reads += 1) {
+      const read = handsNextSchema.parse(
+        await (
+          await app.request(`/desktop/hands/next?after=${after}`, {
+            headers: { authorization },
+          })
+        ).json(),
+      );
+      if (!read.command) {
+        if (!read.run.active) break;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        continue;
+      }
+      after = read.command.seq;
+      const command = read.command.command;
+      const looks = command.kind === "observe";
+      const posted = await app.request("/desktop/hands/result", {
+        method: "POST",
+        headers: {
+          authorization,
+          "content-type": "application/json",
+          ...(looks
+            ? {}
+            : {
+                "x-clawdtime-hands-keyboard":
+                  "guard=front;holder=Example%20Browser",
+              }),
+        },
+        body: JSON.stringify(
+          looks
+            ? {
+                seq: after,
+                ok: true,
+                observation: observation([], {
+                  app: {
+                    name: "Terminal",
+                    bundleId: "com.example.Terminal",
+                    window: "zsh",
+                  },
+                }),
+              }
+            : { seq: after, ok: false, error: "refused", interrupted: true },
+        ),
+      });
+      expect(posted.status).toBe(200);
+      if (!looks) break;
+    }
+    await until(() => worker.snapshot().state === "blocked");
+    expect(said.at(-1)).toBe(
+      "Example Browser guards the keyboard for a password field. Click outside that field, or quit and open Example Browser again. Then ask me again.",
+    );
   });
 });

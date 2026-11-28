@@ -44,7 +44,8 @@ public enum HandsCheck: String, CaseIterable, Sendable {
 /// the panel appends one JSON line for each decision to that file, which only its owner can read: each refusal with
 /// the check that refused, each event of the tap that does not carry the mark of the hands, and each time that macOS
 /// switches the tap off. A line holds numbers, true or false, and names from this code only. It never holds a key
-/// code, a character, a place on the screen, a window title or the name of an app.
+/// code, a character, a place on the screen, a window title or the name of an app. A refusal for a guarded keyboard
+/// holds the bundle identifier of the app that guards it, and nothing more of that app.
 public final class HandsTrace: @unchecked Sendable {
   /// The variable that names the file.
   public static let setting = "CLAWDTIME_HANDS_TRACE"
@@ -74,10 +75,17 @@ public final class HandsTrace: @unchecked Sendable {
   }
   deinit { close(descriptor) }
 
-  /// A check refused a command. `site` is the place in the code. `command` is the kind of the command.
-  public func refusal(_ check: HandsCheck, site: StaticString, command: String?, seq: Int?, at time: Double) {
-    write([("t", number(time)), ("kind", text("refusal")), ("check", text(check.rawValue)), ("site", text(Self.name(site.description))),
-           ("command", command.map { text(Self.name($0)) } ?? "null"), ("seq", seq.map(String.init) ?? "null")])
+  /// A check refused a command. `site` is the place in the code. `command` is the kind of the command. `keyboard`:
+  /// the state of Secure Event Input (`front`, `own`, `unknown` or `leaked`) when the check reads it, with `holder`,
+  /// the bundle identifier of the app that guards the keyboard (`KeyboardGuard.bundleID`). Nil: the check does not read it.
+  public func refusal(_ check: HandsCheck, site: StaticString, command: String?, seq: Int?, at time: Double,
+                      keyboard: KeyboardGuard? = nil, holder: String? = nil) {
+    var fields = [("t", number(time)), ("kind", text("refusal")), ("check", text(check.rawValue)), ("site", text(Self.name(site.description))),
+                  ("command", command.map { text(Self.name($0)) } ?? "null"), ("seq", seq.map(String.init) ?? "null")]
+    if let keyboard {
+      fields += [("guard", text(keyboard.rawValue)), ("holder", KeyboardGuard.bundleID(holder).map(text) ?? "null")]
+    }
+    write(fields)
   }
   /// The tap saw an event with no mark of the hands. `type` is its event type number, `pid` the process of its
   /// source, `sourceState` the state id of its source. `hidIdle` and `sessionIdle` are the seconds since the last

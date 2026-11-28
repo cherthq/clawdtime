@@ -165,6 +165,7 @@ import type {
   HandResult,
   Hands,
   HandsNext,
+  KeyboardGuard,
   Observation,
   Planner,
   StepRecord,
@@ -231,6 +232,19 @@ export const offText =
   "Computer use is off. Turn it on with: clawdtime computer on";
 const takeoverText =
   "You moved the mouse or pressed a key, so I paused. Your next message continues the task.";
+/**
+ * The end when the hands held an input back because the app that gets the
+ * keys guards them, as for a password field. It names that app and what the
+ * person does. It says nothing about the person's mouse or keys.
+ */
+export const keyboardGuardText = (guard: KeyboardGuard) => {
+  const after = " Then ask me again.";
+  if (guard.kind === "own")
+    return `ClawdTime guards the keyboard for a password field. Click outside that field.${after}`;
+  if (!guard.holder)
+    return `macOS guards the keyboard for a password field. Click outside that field.${after}`;
+  return `${guard.holder} guards the keyboard for a password field. Click outside that field, or quit and open ${guard.holder} again.${after}`;
+};
 /**
  * The pause when an action was held back for the person. `wanted` is what
  * the action would have done. No sentence here says that it was done.
@@ -1023,7 +1037,8 @@ const heldForPerson = (handed: Handed) =>
   !handed.over &&
   handed.result?.ok === false &&
   handed.result.error === "refused" &&
-  handed.result.interrupted === true;
+  handed.result.interrupted === true &&
+  handed.result.keyboardGuard === undefined;
 
 /**
  * What two looks can be compared by: the app and the window in front, the
@@ -2274,6 +2289,20 @@ export class ComputerWorker implements DesktopExecutorPort {
     // activation, or continue using its former observation after a transition.
     if (result.error === "input_unknown") {
       this.finish(run, "uncertain", "input_unknown", inputUnknownText);
+    } else if (
+      !result.ok &&
+      result.error === "refused" &&
+      result.keyboardGuard !== undefined
+    ) {
+      // The app that gets the keys guards them: nothing went out with this
+      // command, and no input can go until the person frees the keyboard.
+      // The person did not take the Mac, so this is no pause for them.
+      this.finish(
+        run,
+        "blocked",
+        "keyboard_guarded",
+        keyboardGuardText(result.keyboardGuard),
+      );
     } else if (
       result.error === "transition_unknown" ||
       !verifiedActivation(command, result) ||

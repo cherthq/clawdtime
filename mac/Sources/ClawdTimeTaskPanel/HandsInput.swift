@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import IOKit
 import TaskPanelCore
 
 /// The listening tap hands every event to the input object that made it. It
@@ -71,8 +72,9 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     return permitted && !interrupted
   }
   /// The person moved the mouse or pressed a key since the command began, or, for a command that sends input,
-  /// since the start of the look that it rests on. `HandsOwnerWatch` holds the rule.
-  var personActed: Bool { owner.acted }
+  /// since the start of the look that it rests on. `HandsOwnerWatch` holds the rule. While macOS guards the keyboard
+  /// the tap sees no key, so each read asks the HID system for the last key first (`readUnseenKeys`).
+  var personActed: Bool { readUnseenKeys(); return owner.acted }
   private var owner = HandsOwnerWatch()
   private var now: Double { ProcessInfo.processInfo.systemUptime }
   /// Any meaningful input already submitted may have affected the UI.
@@ -95,11 +97,49 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
 
   /// Where the pointer is, in screen points from the top left of the main display.
   var pointer: CGPoint { CGEvent(source: nil)?.location ?? .zero }
-  /// A password field has the keyboard: macOS guards it, and the hands stay out.
+  /// An app guards the keyboard (Secure Event Input), as it does for a password field. `keyboardGuard` tells where the keys go.
   var secureInput: Bool { IsSecureEventInputEnabled() }
+  /// Who guards the keyboard now, and whether the keys go to it (`KeyboardGuard`). `holder` is the app that guards
+  /// it, nil when it cannot be told. The IORegistry and the apps are read only while macOS guards the keyboard.
+  func keyboardGuard() -> (state: KeyboardGuard, holder: NSRunningApplication?) {
+    guard secureInput else { return (.off, nil) }
+    let pid = Self.secureInputHolder()
+    let app = pid.flatMap { NSRunningApplication(processIdentifier: $0) }
+    let holder: KeyboardGuard.App?
+    if let app { holder = .init(pid: app.processIdentifier, bundleID: app.bundleIdentifier) }
+    else if pid == getpid() { holder = .init(pid: getpid(), bundleID: nil) }
+    else { holder = nil }
+    let front = NSWorkspace.shared.frontmostApplication.map { KeyboardGuard.App(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier) }
+    return (KeyboardGuard.state(secureInput: true, holder: holder, front: front, ownPID: getpid()), app)
+  }
+  /// The process that guards the keyboard in this session: `kCGSSessionSecureInputPID` of the entry of this
+  /// session in `IOConsoleUsers` of the IORegistry root. Nil when it cannot be read.
+  private static func secureInputHolder() -> pid_t? {
+    let root = IORegistryGetRootEntry(kIOMainPortDefault)
+    guard root != IO_OBJECT_NULL else { return nil }
+    defer { IOObjectRelease(root) }
+    guard let users = IORegistryEntryCreateCFProperty(root, "IOConsoleUsers" as CFString, kCFAllocatorDefault, 0)?
+      .takeRetainedValue() as? [[String: Any]] else { return nil }
+    let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+    return KeyboardGuard.holderPID(consoleUsers: users, sessionID: session?["kCGSSessionIDKey"] as? Int, userID: Int(getuid()))
+  }
+  /// While macOS guards the keyboard the tap sees no key, Escape held for Stop among them. The HID system still tells
+  /// when a key of the keyboard last went down or a modifier changed: that key is the person's, with the rules of
+  /// `HandsOwnerWatch`. Only the HID system state is read. The hands post their own keys from a source of the
+  /// combined session state (`source`), so they do not count here.
+  func readUnseenKeys() {
+    guard tap != nil, secureInput else { return }
+    let idle = KeyboardGuard.keyIdle(keyDown: CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown),
+                                     flagsChanged: CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .flagsChanged))
+    owner.sawKeys(at: now, keyIdle: idle)
+  }
   /// A command begins at `time`. For a look, what the person did before it does not count. For a command that
   /// sends input, what the person did since the start of the last look counts: the worker planned it from that look.
-  func beginCommand(at time: Double, input: Bool) { owner.begin(at: time, input: input); submittedInput = false }
+  /// A key that the tap could not see is read first, so that it counts too.
+  func beginCommand(at time: Double, input: Bool) {
+    readUnseenKeys()
+    owner.begin(at: time, input: input); submittedInput = false
+  }
   /// The command that began at `time` gave a look of the screen.
   func looked(began time: Double) { owner.looked(began: time) }
 
@@ -261,9 +301,10 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     }
     return .done
   }
-  /// The quick read before each piece of typed text: the keyboard went to ClawdTime, or macOS guards it as it does
-  /// for a password field.
-  private var keyboardTaken: Bool { keyboardIsOwn || secureInput }
+  /// The quick read before each piece of typed text: the keyboard went to ClawdTime, or the app that has the keys
+  /// guards them as it does for a password field (`KeyboardGuard.guarded`). An app in the background that keeps the
+  /// guard on does not take the keyboard: the tree is read for the field at each check of `allowed`.
+  private var keyboardTaken: Bool { keyboardIsOwn || keyboardGuard().state.guarded }
   /// One key with its modifiers. False when Stop came first.
   func key(_ combo: KeyCombo) async -> Bool {
     if interrupted { return false }

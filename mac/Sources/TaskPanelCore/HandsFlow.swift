@@ -43,9 +43,10 @@ public enum HandsGate {
   ///   worker pauses and asks.
   /// - `run`: what the service says now, read just before the event. Nil when it did not
   ///   answer. A stop that came through the chat, a call or the panel shows here as `stopping`.
-  /// - `keyboardHidden`: macOS guards the keyboard (Secure Event Input), as it does for a password field. The tap
-  ///   then sees none of the person's keys, and so no Escape held for Stop either. The person counts as one who
-  ///   holds the keyboard: nothing is sent, whatever the kind of input, and the worker asks.
+  /// - `keyboardHidden`: the keyboard is guarded (`KeyboardGuard.guarded`): an app guards it (Secure Event Input),
+  ///   as it does for a password field, and the keys go to that app. The tap then sees none of the person's keys,
+  ///   and so no Escape held for Stop either. Nothing is sent, whatever the kind of input, and the worker asks. An
+  ///   app in the background that keeps the guard on (`KeyboardGuard.leaked`) is no such keyboard.
   public static func refusal(stopped: Bool, watching: Bool, personActed: Bool, keyboardHidden: Bool = false, run: HandsNext.Run?) -> HandError? {
     check(stopped: stopped, watching: watching, personActed: personActed, keyboardHidden: keyboardHidden, run: run)?.error
   }
@@ -66,8 +67,6 @@ public enum HandsGate {
   public static func interrupted(watching: Bool, personActed: Bool, keyboardHidden: Bool) -> Bool {
     watching && (personActed || keyboardHidden)
   }
-  /// What the bar says while the hands wait because macOS guards the keyboard.
-  public static let keyboardHiddenDetail = "macOS guards the keyboard, as for a password. ClawdTime cannot see your keys now, so it waits for you."
 }
 
 /// What the person did with the mouse and the keys, as the hands keep it between commands. Times are seconds of
@@ -98,6 +97,8 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   private var lookBegan: Double?
   /// When this command began.
   private var commandBegan: Double?
+  /// This command sends input, so it rests on the last look.
+  private var commandInput = false
   /// When the tap began to listen. It did not see the input before then.
   private var listened: Double?
   public init() {}
@@ -119,9 +120,21 @@ public struct HandsOwnerWatch: Equatable, Sendable {
     acted = true
     return true
   }
+  /// While macOS guards the keyboard the tap sees no key. The HID system tells, read at `time`, how many seconds
+  /// ago a key last went down (`keyIdle`, see `KeyboardGuard.keyIdle`). That key is the person's input at
+  /// `time - keyIdle`, with the rules and the slack of the tap. A read can come later than the key: a key after the
+  /// last look and before a command that sends input still holds that input. True when it counts for this command.
+  @discardableResult public mutating func sawKeys(at time: Double, keyIdle: Double?) -> Bool {
+    guard let keyIdle, keyIdle.isFinite, keyIdle >= 0, time.isFinite else { return false }
+    if saw(at: time - keyIdle) { return true }
+    guard commandInput, lastInput != nil, actedSinceLook else { return false }
+    acted = true
+    return true
+  }
   /// A command begins at `time`. `input`: it sends input to the Mac, so it rests on the last look.
   public mutating func begin(at time: Double, input: Bool) {
     commandBegan = time
+    commandInput = input
     acted = input && actedSinceLook
   }
   /// The command that began at `time` gave a look of the screen.

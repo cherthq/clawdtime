@@ -73,6 +73,31 @@ final class HandsTraceTests: XCTestCase {
     XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains("Calculator"))
   }
 
+  func testAKeyboardRefusalSaysWhetherTheGuardWasLeakedOrInFrontAndTheBundleIdentifierOnly() throws {
+    let url = folder.appendingPathComponent("guard.jsonl")
+    let trace = try XCTUnwrap(HandsTrace(environment: [HandsTrace.setting: url.path]))
+    trace.refusal(.keyboardHidden, site: "before_command", command: "open_app", seq: 4, at: 11, keyboard: .front, holder: "com.example.Browser")
+    trace.refusal(.secureFocus, site: "may_type", command: "type", seq: 5, at: 12, keyboard: .leaked, holder: "com.example.Browser")
+    trace.refusal(.keyboardHidden, site: "last_check", command: "click", seq: 6, at: 13, keyboard: .unknown, holder: nil)
+    // A name of an app is not a bundle identifier, and does not go.
+    trace.refusal(.keyboardHidden, site: "last_check", command: "click", seq: 7, at: 14, keyboard: .front, holder: "Example Browser")
+    trace.refusal(.personActed, site: "last_check", command: "click", seq: 8, at: 15)
+    let written = try lines(url)
+    XCTAssertEqual(written.count, 5)
+    XCTAssertEqual(written[0]["check"] as? String, "keyboard_hidden")
+    XCTAssertEqual(written[0]["guard"] as? String, "front")
+    XCTAssertEqual(written[0]["holder"] as? String, "com.example.Browser")
+    XCTAssertEqual(written[1]["guard"] as? String, "leaked")
+    XCTAssertEqual(written[1]["holder"] as? String, "com.example.Browser")
+    XCTAssertEqual(written[2]["guard"] as? String, "unknown")
+    XCTAssertTrue(written[2]["holder"] is NSNull)
+    XCTAssertTrue(written[3]["holder"] is NSNull)
+    // Other refusals keep their old shape.
+    XCTAssertNil(written[4]["guard"])
+    XCTAssertNil(written[4]["holder"])
+    XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains("Example Browser"))
+  }
+
   func testAnEventLineHoldsNoKeyCodeNoCharacterAndNoPlace() throws {
     let url = folder.appendingPathComponent("event.jsonl")
     let trace = try XCTUnwrap(HandsTrace(environment: [HandsTrace.setting: url.path]))

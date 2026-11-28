@@ -266,7 +266,23 @@ export const handResultSchema = z
     interrupted: z.boolean().optional(),
   })
   .strict();
-export type HandResult = z.infer<typeof handResultSchema>;
+/**
+ * The guard of the keyboard, when the hands held an input back because the
+ * app that gets the keys guards them (Secure Event Input), as for a password
+ * field. `front`: the app in front, `own`: ClawdTime, `unknown`: an app that
+ * the panel could not tell. `holder` is the name of that app, when known.
+ */
+export interface KeyboardGuard {
+  kind: "front" | "own" | "unknown";
+  holder?: string;
+}
+/**
+ * One result of the hands. `keyboardGuard` never comes in the body: the
+ * service takes it from the keyboard header of the panel.
+ */
+export type HandResult = z.infer<typeof handResultSchema> & {
+  keyboardGuard?: KeyboardGuard;
+};
 
 /** The hands, as the worker sees them. */
 export interface Hands {

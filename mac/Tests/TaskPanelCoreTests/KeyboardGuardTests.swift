@@ -1,0 +1,211 @@
+import XCTest
+@testable import TaskPanelCore
+
+/// Secure Event Input, decided by where the keys go. While any app guards the keyboard the tap of the hands sees no
+/// key. That holds the hands back only when the keys go to the app that guards it: the app in front, ClawdTime, or an
+/// app that cannot be told. An app in the background that keeps the guard on (a leak) does not hold the hands back.
+/// These are rules only: nothing here reads the Mac.
+final class KeyboardGuardTests: XCTestCase {
+  private let own: Int32 = 900
+  private let terminal = KeyboardGuard.App(pid: 310, bundleID: "com.example.Terminal")
+  private let browser = KeyboardGuard.App(pid: 412, bundleID: "com.example.Browser")
+
+  // MARK: the decision
+
+  func testWithNoGuardTheKeyboardIsFree() {
+    XCTAssertEqual(KeyboardGuard.state(secureInput: false, holder: browser, front: terminal, ownPID: own), .off)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: false, holder: nil, front: nil, ownPID: own), .off)
+    XCTAssertFalse(KeyboardGuard.off.guarded)
+  }
+
+  func testTheAppInFrontThatGuardsTheKeyboardHoldsTheHands() {
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: browser, ownPID: own), .front)
+    XCTAssertTrue(KeyboardGuard.front.guarded)
+    // A helper of the app in front, by its bundle identifier, counts as the app in front.
+    let helper = KeyboardGuard.App(pid: 413, bundleID: "com.example.Browser.helper")
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: helper, front: browser, ownPID: own), .front)
+    // Another app whose identifier only starts with the same letters is not a helper.
+    let other = KeyboardGuard.App(pid: 414, bundleID: "com.example.BrowserTools")
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: other, front: browser, ownPID: own), .leaked)
+  }
+
+  func testAnAppInTheBackgroundThatKeepsTheGuardIsALeak() {
+    // The Mac of the report: a browser in the background held the guard for days, and a terminal was in front.
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: terminal, ownPID: own), .leaked)
+    XCTAssertFalse(KeyboardGuard.leaked.guarded)
+    let bare = KeyboardGuard.App(pid: 412, bundleID: nil)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: bare, front: terminal, ownPID: own), .leaked)
+  }
+
+  func testClawdTimeThatGuardsTheKeyboardHoldsTheHands() {
+    let panel = KeyboardGuard.App(pid: own, bundleID: "com.example.Panel")
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: panel, front: terminal, ownPID: own), .own)
+    XCTAssertTrue(KeyboardGuard.own.guarded)
+  }
+
+  func testAHolderOrAFrontThatCannotBeToldHoldsTheHands() {
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: nil, front: terminal, ownPID: own), .unknown)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: .init(pid: 0, bundleID: nil), front: terminal, ownPID: own), .unknown)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: nil, ownPID: own), .unknown)
+    XCTAssertTrue(KeyboardGuard.unknown.guarded)
+  }
+
+  // MARK: the holder in the IORegistry
+
+  func testTheHolderIsReadFromTheEntryOfThisConsoleSession() {
+    let users: [[String: Any]] = [
+      ["kCGSSessionIDKey": 257, "kCGSSessionUserIDKey": 502, "kCGSSessionOnConsoleKey": false, "kCGSSessionSecureInputPID": 77],
+      ["kCGSSessionIDKey": 256, "kCGSSessionUserIDKey": 501, "kCGSSessionOnConsoleKey": true, "kCGSSessionSecureInputPID": 412],
+    ]
+    XCTAssertEqual(KeyboardGuard.holderPID(consoleUsers: users, sessionID: 256, userID: 501), 412)
+    XCTAssertEqual(KeyboardGuard.holderPID(consoleUsers: users, sessionID: 257, userID: 501), 77)
+    // With no session number: the entry of this user on the console.
+    XCTAssertEqual(KeyboardGuard.holderPID(consoleUsers: users, sessionID: nil, userID: 501), 412)
+    XCTAssertNil(KeyboardGuard.holderPID(consoleUsers: users, sessionID: nil, userID: 502))
+    XCTAssertNil(KeyboardGuard.holderPID(consoleUsers: users, sessionID: 999, userID: 501))
+    XCTAssertNil(KeyboardGuard.holderPID(consoleUsers: users, sessionID: nil, userID: nil))
+    // Entries with no session number: the entry of this user on the console.
+    let plain: [[String: Any]] = [["kCGSSessionUserIDKey": 501, "kCGSSessionOnConsoleKey": true, "kCGSSessionSecureInputPID": 412]]
+    XCTAssertEqual(KeyboardGuard.holderPID(consoleUsers: plain, sessionID: 256, userID: 501), 412)
+  }
+
+  func testAnEntryWithNoHolderOrTwoEntriesGiveNoHolder() {
+    XCTAssertNil(KeyboardGuard.holderPID(consoleUsers: [], sessionID: 256, userID: 501))
+    XCTAssertNil(KeyboardGuard.holderPID(consoleUsers: [["kCGSSessionIDKey": 256]], sessionID: 256, userID: 501))
+    XCTAssertNil(KeyboardGuard.holderPID(consoleUsers: [["kCGSSessionIDKey": 256, "kCGSSessionSecureInputPID": 0]], sessionID: 256, userID: 501))
+    XCTAssertNil(KeyboardGuard.holderPID(consoleUsers: [["kCGSSessionIDKey": 256, "kCGSSessionSecureInputPID": "412"]], sessionID: 256, userID: 501))
+    let twice: [[String: Any]] = [["kCGSSessionIDKey": 256, "kCGSSessionSecureInputPID": 412],
+                                  ["kCGSSessionIDKey": 256, "kCGSSessionSecureInputPID": 413]]
+    XCTAssertNil(KeyboardGuard.holderPID(consoleUsers: twice, sessionID: 256, userID: 501))
+  }
+
+  // MARK: keys that the tap cannot see
+
+  func testTheLastKeyIsTheNewerOfAKeyDownAndAModifier() {
+    XCTAssertEqual(KeyboardGuard.keyIdle(keyDown: 700, flagsChanged: 3), 3)
+    XCTAssertEqual(KeyboardGuard.keyIdle(keyDown: 0.2, flagsChanged: 900), 0.2)
+    XCTAssertEqual(KeyboardGuard.keyIdle(keyDown: .infinity, flagsChanged: 5), 5)
+    XCTAssertNil(KeyboardGuard.keyIdle(keyDown: .nan, flagsChanged: -1))
+  }
+
+  func testInALeakTheOldKeysOfTheGuardHoldNothing() {
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 1000)
+    // The last key went down 700 s ago, long before the tap listened.
+    XCTAssertFalse(watch.sawKeys(at: 1000.5, keyIdle: 700))
+    watch.begin(at: 1001, input: false)
+    watch.looked(began: 1001)
+    watch.begin(at: 1010, input: true)
+    XCTAssertFalse(watch.sawKeys(at: 1010, keyIdle: 710))
+    XCTAssertFalse(watch.acted, "open_app: nobody pressed a key")
+    XCTAssertFalse(watch.sawKeys(at: 1011, keyIdle: nil))
+    XCTAssertFalse(watch.acted)
+  }
+
+  func testInALeakAKeyAfterTheCommandBeganHoldsTheInput() {
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    watch.begin(at: 1, input: false)
+    watch.looked(began: 1)
+    watch.begin(at: 10, input: true)
+    XCTAssertFalse(watch.sawKeys(at: 10, keyIdle: 20))
+    // The person presses a key during the command: the next check reads it.
+    XCTAssertTrue(watch.sawKeys(at: 10.6, keyIdle: 0.2))
+    XCTAssertTrue(watch.acted)
+    // The slack of the tap holds here too: a key just before the start counts for the person.
+    var late = HandsOwnerWatch()
+    late.listen(at: 0)
+    late.begin(at: 10, input: false)
+    XCTAssertTrue(late.sawKeys(at: 10.3, keyIdle: 0.35))
+    XCTAssertTrue(late.acted)
+  }
+
+  func testInALeakAKeyAfterTheLookHoldsTheNextInputAlsoWhenTheReadComesLate() {
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    watch.begin(at: 1, input: false)
+    watch.looked(began: 1)
+    // A key at 4 s, after the look and before the command. The first read comes after the command began.
+    watch.begin(at: 10, input: true)
+    XCTAssertTrue(watch.sawKeys(at: 10.1, keyIdle: 6.1))
+    XCTAssertTrue(watch.acted)
+    // A command that sends nothing (a look) counts only what happened during it.
+    var look = HandsOwnerWatch()
+    look.listen(at: 0)
+    look.begin(at: 1, input: false)
+    look.looked(began: 1)
+    look.begin(at: 10, input: false)
+    XCTAssertFalse(look.sawKeys(at: 10.1, keyIdle: 6.1))
+    XCTAssertFalse(look.acted)
+    // A key before the look does not hold the input that rests on that look.
+    var before = HandsOwnerWatch()
+    before.listen(at: 0)
+    before.sawKeys(at: 0.9, keyIdle: 0.4)
+    before.begin(at: 1, input: false)
+    before.looked(began: 1)
+    before.begin(at: 10, input: true)
+    XCTAssertFalse(before.sawKeys(at: 10.1, keyIdle: 9.6))
+    XCTAssertFalse(before.acted)
+  }
+
+  // MARK: typing
+
+  func testAPasswordFieldIsWhatTheTreeSaysOrAGuardedKeyboard() {
+    // The tree says that the field is a password field: always secure.
+    for state in KeyboardGuard.allCases { XCTAssertTrue(KeyboardGuard.focusIsSecure(tree: true, keyboard: state), "\(state)") }
+    // The tree says that it is not: only a guarded keyboard blocks the keys. A leak alone does not.
+    XCTAssertFalse(KeyboardGuard.focusIsSecure(tree: false, keyboard: .off))
+    XCTAssertFalse(KeyboardGuard.focusIsSecure(tree: false, keyboard: .leaked))
+    XCTAssertTrue(KeyboardGuard.focusIsSecure(tree: false, keyboard: .front))
+    XCTAssertTrue(KeyboardGuard.focusIsSecure(tree: false, keyboard: .own))
+    XCTAssertTrue(KeyboardGuard.focusIsSecure(tree: false, keyboard: .unknown))
+    // The tree cannot tell: any guard blocks the keys, a leak too.
+    XCTAssertFalse(KeyboardGuard.focusIsSecure(tree: nil, keyboard: .off))
+    XCTAssertTrue(KeyboardGuard.focusIsSecure(tree: nil, keyboard: .leaked))
+    XCTAssertTrue(KeyboardGuard.focusIsSecure(tree: nil, keyboard: .front))
+  }
+
+  // MARK: what the person and the worker hear
+
+  func testTheBarNamesTheAppThatGuardsTheKeyboardAndWhatToDo() {
+    XCTAssertEqual(KeyboardGuard.detail(.front, holderName: "Google Chrome"),
+                   "Google Chrome guards the keyboard for a password field. Click outside that field, or quit and open Google Chrome again. Then ask me again.")
+    XCTAssertEqual(KeyboardGuard.detail(.unknown, holderName: nil),
+                   "macOS guards the keyboard for a password field. Click outside that field. Then ask me again.")
+    XCTAssertEqual(KeyboardGuard.detail(.own, holderName: "ClawdTime"),
+                   "ClawdTime guards the keyboard for a password field. Click outside that field. Then ask me again.")
+    for state in KeyboardGuard.allCases {
+      for name in ["Google Chrome", nil] as [String?] {
+        let text = KeyboardGuard.detail(state, holderName: name)
+        XCTAssertFalse(text.lowercased().contains("mouse"), text)
+        XCTAssertFalse(text.contains("\u{2014}") || text.contains("\u{2013}"), text)
+      }
+    }
+  }
+
+  func testTheHeaderSaysTheGuardAndTheNameOfTheAppOnly() {
+    XCTAssertEqual(KeyboardGuard.header, "X-ClawdTime-Hands-Keyboard")
+    XCTAssertEqual(KeyboardGuard.headerValue(.front, holderName: "Google Chrome"), "guard=front;holder=Google%20Chrome")
+    XCTAssertEqual(KeyboardGuard.headerValue(.unknown, holderName: nil), "guard=unknown")
+    // ClawdTime needs no name.
+    XCTAssertEqual(KeyboardGuard.headerValue(.own, holderName: "ClawdTime"), "guard=own")
+    // A keyboard that is free or only leaked holds nothing back, so it goes with no header.
+    XCTAssertNil(KeyboardGuard.headerValue(.off, holderName: "Google Chrome"))
+    XCTAssertNil(KeyboardGuard.headerValue(.leaked, holderName: "Google Chrome"))
+    // A name in another script goes as ASCII, and control characters do not go.
+    XCTAssertEqual(KeyboardGuard.headerValue(.front, holderName: "Café\nApp"), "guard=front;holder=Caf%C3%A9%20App")
+    let long = KeyboardGuard.headerValue(.front, holderName: String(repeating: "A", count: 300)) ?? ""
+    XCTAssertTrue(long.hasPrefix("guard=front;holder=AAAA"))
+    XCTAssertLessThanOrEqual(long.count, 200)
+    XCTAssertEqual(KeyboardGuard.headerValue(.front, holderName: "\u{0007}"), "guard=front")
+  }
+
+  func testTheTraceKeepsACleanBundleIdentifierOnly() {
+    XCTAssertEqual(KeyboardGuard.bundleID("com.google.Chrome"), "com.google.Chrome")
+    XCTAssertEqual(KeyboardGuard.bundleID("com.example.App-2_beta"), "com.example.App-2_beta")
+    XCTAssertNil(KeyboardGuard.bundleID("Google Chrome"))
+    XCTAssertNil(KeyboardGuard.bundleID(nil))
+    XCTAssertNil(KeyboardGuard.bundleID(""))
+    XCTAssertNil(KeyboardGuard.bundleID(String(repeating: "a", count: 201)))
+  }
+}

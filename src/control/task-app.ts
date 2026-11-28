@@ -44,8 +44,11 @@ export interface ComputerPort {
   reads?(header: string | null | undefined): void;
   /** The same, held until a command waits or what runs changes, at most `ms`. */
   waitNext?(after: number, ms: number, signal?: AbortSignal): Promise<unknown>;
-  /** The result of one command. False when no command waits for it. `cost` is a header of numbers only. */
-  result(raw: unknown, cost?: string | null): boolean;
+  /**
+   * The result of one command. False when no command waits for it. `cost` is
+   * a header of numbers only. `keyboard` says that a guarded keyboard held it back.
+   */
+  result(raw: unknown, cost?: string | null, keyboard?: string | null): boolean;
   /** Whether computer use is on, what it does now and what it asks. */
   status(): unknown;
   /** Transient presentation metadata, separate from observations and action receipts. */
@@ -418,6 +421,7 @@ export function createTaskApp(
           ok: computer.result(
             await c.req.json(),
             c.req.header("x-clawdtime-hands-cost"),
+            c.req.header("x-clawdtime-hands-keyboard"),
           ),
         });
       });

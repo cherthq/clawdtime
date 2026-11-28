@@ -1101,6 +1101,79 @@ describe("a look that fails", () => {
   });
 });
 
+describe("an app guards the keyboard", () => {
+  // The hands held the input back because the app that gets the keys guards
+  // them (Secure Event Input). The panel says so in its keyboard header.
+  const guarded = (
+    hands: FakeHands,
+    keyboardGuard: { kind: "front" | "own" | "unknown"; holder?: string },
+    kind: HandCommand["kind"] = "click",
+  ) => {
+    hands.answer = (command) =>
+      command.kind === kind
+        ? { ok: false, error: "refused", interrupted: true, keyboardGuard }
+        : undefined;
+  };
+  it("names the app and what to do, and does not say that the person used the Mac", async () => {
+    const { worker, hands, said } = setup([click, done]);
+    guarded(hands, { kind: "front", holder: "Google Chrome" });
+    await worker.submit("r1", "Click it");
+    await worker.idle();
+    const text =
+      "Google Chrome guards the keyboard for a password field. Click outside that field, or quit and open Google Chrome again. Then ask me again.";
+    expect(worker.snapshot()).toMatchObject({
+      state: "blocked",
+      message: text,
+    });
+    expect(said).toEqual([text]);
+    for (const line of said) {
+      expect(line).not.toMatch(/mouse|pressed a key|using the Mac|^Stopped/);
+    }
+    // Nothing more went out after the click that the hands held back.
+    expect(kinds(hands.commands)).toEqual(["observe", "look", "click"]);
+  });
+  it("holds open_app the same way, as on the Mac of the report", async () => {
+    const { worker, hands, said } = setup([
+      { kind: "open_app", name: "Calculator" },
+      done,
+    ]);
+    guarded(hands, { kind: "front", holder: "Example Browser" }, "open_app");
+    await worker.submit("r1", "Open Calculator");
+    await worker.idle();
+    expect(worker.snapshot().state).toBe("blocked");
+    expect(said.at(-1)).toBe(
+      "Example Browser guards the keyboard for a password field. Click outside that field, or quit and open Example Browser again. Then ask me again.",
+    );
+  });
+  it("says macOS when the app cannot be told, and ClawdTime for its own field", async () => {
+    const unknown = setup([click, done]);
+    guarded(unknown.hands, { kind: "unknown" });
+    await unknown.worker.submit("r1", "Click it");
+    await unknown.worker.idle();
+    expect(unknown.said.at(-1)).toBe(
+      "macOS guards the keyboard for a password field. Click outside that field. Then ask me again.",
+    );
+    const own = setup([click, done]);
+    guarded(own.hands, { kind: "own" });
+    await own.worker.submit("r1", "Click it");
+    await own.worker.idle();
+    expect(own.said.at(-1)).toBe(
+      "ClawdTime guards the keyboard for a password field. Click outside that field. Then ask me again.",
+    );
+  });
+  it("still pauses for the person when the hands say no guard", async () => {
+    const { worker, hands, waiting } = setup([click, done]);
+    hands.answer = (command) =>
+      command.kind === "click"
+        ? { ok: false, error: "refused", interrupted: true }
+        : undefined;
+    await worker.submit("r1", "Click it");
+    await waiting();
+    expect(worker.snapshot().message).toMatch(/^You are using the Mac/);
+    worker.stop();
+  });
+});
+
 describe("the person takes over", () => {
   const interrupted = (hands: FakeHands) => {
     hands.answer = (command) =>

@@ -177,10 +177,14 @@ public final class PanelClient {
   /// Computer use: the result of one command. Exactly one POST: a failure is never
   /// sent again, and the worker reads a missing answer as an unknown outcome.
   /// `cost` goes in a header of its own: numbers only, and a service that does not know it reads the result as before.
-  public func handsResult(_ result: HandResult, cost: HandsCost? = nil) async throws {
+  /// `keyboard`: the value of `KeyboardGuard.header` when the hands held the command back for a guarded keyboard.
+  public func handsResult(_ result: HandResult, cost: HandsCost? = nil, keyboard: String? = nil) async throws {
     try result.validate()
     let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-    let headers = cost?.headerValue.map { [HandsCost.header: $0] } ?? [:]
+    var headers = cost?.headerValue.map { [HandsCost.header: $0] } ?? [:]
+    if let keyboard, keyboard.utf8.count <= 200, keyboard.unicodeScalars.allSatisfy({ $0.isASCII && $0.value > 32 && $0.value < 127 }) {
+      headers[KeyboardGuard.header] = keyboard
+    }
     _ = try await exchange(path: "/desktop/hands/result", body: try encoder.encode(result), headers: headers)
   }
   /// A transient outgoing-video hint; never a command, receipt or UI outcome.
