@@ -72,28 +72,57 @@ public enum HandsGate {
 /// counts for the input: the screen may not be what the worker saw. So a command that sends input starts with
 /// the person's input since the start of the last look that gave the screen, and a look starts clean. A command
 /// that sends nothing (a wait, a closer picture) says only what happened during it.
+///
+/// Only input that a device of the Mac gave (the mouse, the trackpad, the keyboard) is the person's. The listening
+/// tap also sees events with no mark that no device gave: macOS makes them, for example when a window of ClawdTime
+/// moves, comes up or goes, or when an app comes to the front. So each event with no mark gets the time of the last
+/// input of a device, as the HID system tells it when the tap sees the event. An event that macOS makes during a
+/// long plan then has the time of the person's last real input, from before the look, and holds nothing. Real
+/// input has its own time, also when the tap reads it late.
 public struct HandsOwnerWatch: Equatable, Sendable {
+  /// The mark on every event that the hands send.
+  public static let handsMark: Int64 = 0x436C_6177_6454
+  /// The tap and the HID system are read one after the other, and input gets to the tap a moment after the device
+  /// gave it. Input this short a time before a start counts as after it: a doubt counts for the person.
+  public static let slack = 0.1
   /// The person acted during this command, or, for a command that sends input, after the look that it rests on.
   public private(set) var acted = false
   /// When the person last moved the mouse or pressed a key.
   private var lastInput: Double?
   /// When the last look that gave the screen began.
   private var lookBegan: Double?
+  /// When this command began.
+  private var commandBegan: Double?
+  /// When the tap began to listen. It did not see the input before then.
+  private var listened: Double?
   public init() {}
-  /// The person moved the mouse or pressed a key at `time`.
+  /// The tap began to listen at `time`.
+  public mutating func listen(at time: Double) { listened = time }
+  /// The tap saw an event at `time`. `mark` is the user data of its source. `hidIdle` is the time in seconds since
+  /// a device of the Mac last gave input, read just before `time`. An event of the hands counts for nothing. Any
+  /// other event is input of the person at `time - hidIdle`. An idle time that cannot be read gives `time`.
+  public mutating func saw(at time: Double, mark: Int64, hidIdle: Double) {
+    guard mark != Self.handsMark else { return }
+    saw(at: time - (hidIdle.isFinite && hidIdle > 0 ? hidIdle : 0))
+  }
+  /// A device gave input at `time`: the person moved the mouse or pressed a key.
   public mutating func saw(at time: Double) {
-    acted = true
+    if let listened, time < listened - Self.slack { return }
     lastInput = max(lastInput ?? time, time)
+    if time >= (commandBegan ?? -.infinity) - Self.slack { acted = true }
   }
   /// A command begins at `time`. `input`: it sends input to the Mac, so it rests on the last look.
-  public mutating func begin(at time: Double, input: Bool) { acted = input && actedSinceLook }
+  public mutating func begin(at time: Double, input: Bool) {
+    commandBegan = time
+    acted = input && actedSinceLook
+  }
   /// The command that began at `time` gave a look of the screen.
   public mutating func looked(began time: Double) { lookBegan = max(lookBegan ?? time, time) }
   /// The person acted at or after the start of the last look, or acted with no look at all.
   private var actedSinceLook: Bool {
     guard let lastInput else { return false }
     guard let lookBegan else { return true }
-    return lastInput >= lookBegan
+    return lastInput >= lookBegan - Self.slack
   }
   /// The tap stopped listening: what it saw before says nothing about later.
   public mutating func forget() { self = HandsOwnerWatch() }

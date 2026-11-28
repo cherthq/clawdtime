@@ -25,10 +25,13 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
 
 /// The input half of the hands: pointer and keyboard events through Core
 /// Graphics, each one marked as ClawdTime's own, and a listening tap that tells
-/// the person's input from them. Nothing here asks macOS for a right.
+/// the person's input from them: only input that a device of the Mac gave counts
+/// (`HandsOwnerWatch`). Nothing here asks macOS for a right.
 @MainActor final class HandsInput {
   /// The mark on every event that the hands send.
-  static let mark: Int64 = 0x436C_6177_6454
+  static let mark: Int64 = HandsOwnerWatch.handsMark
+  /// Every kind of input, for the idle time of the devices.
+  private static let anyInput = CGEventType(rawValue: ~0)!
   private let source: CGEventSource?
   /// Stop was pressed: nothing more is sent, and a held button is let go.
   var halted = false
@@ -382,6 +385,7 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     CFRunLoopAddSource(CFRunLoopGetMain(), loop, .commonModes)
     CGEvent.tapEnable(tap: made, enable: true)
     tap = made; tapSource = loop
+    owner.listen(at: now)
   }
   func unwatch() {
     guard let tap else { return }
@@ -396,7 +400,11 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   fileprivate func saw(_ type: CGEventType, mark: Int64, keyCode: Int64, repeated: Bool) {
     // An event with the mark is the hands' own.
     guard mark != Self.mark else { return }
-    owner.saw(at: now)
+    // macOS also makes events with no mark, for example when a window of ClawdTime moves or an app comes to the
+    // front. The HID system tells when a device last gave input: that is the time of the event for the watch. It is
+    // read before the clock, so that real input never gets a time before the one when the device gave it.
+    let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: Self.anyInput)
+    owner.saw(at: now, mark: mark, hidIdle: idle)
     guard keyCode == Int64(KeyCombo.escapeKey) else { return }
     if type == .keyUp { escapeDown = nil; return }
     guard type == .keyDown, !repeated else { return }
