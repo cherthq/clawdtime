@@ -106,6 +106,10 @@ public final class HandsTrace: @unchecked Sendable {
   public func tap(listening: Bool, at time: Double) {
     write([("t", number(time)), ("kind", text(listening ? "tap_on" : "tap_off"))])
   }
+  /// What the service says about the run changed for the person's input (`HandsRunWatch`): `started` or `resumed`.
+  public func run(_ change: StaticString, at time: Double) {
+    write([("t", number(time)), ("kind", text("run")), ("change", text(Self.name(change.description)))])
+  }
   /// What a command gave the worker.
   public func result(command: String, seq: Int, error: HandError?, interrupted: Bool, submitted: Bool, at time: Double) {
     write([("t", number(time)), ("kind", text("result")), ("command", text(Self.name(command))), ("seq", String(seq)),

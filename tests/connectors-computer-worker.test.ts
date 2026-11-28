@@ -1318,6 +1318,52 @@ describe("the person takes over", () => {
     expect(hands.sent).toHaveLength(1);
     expect(worker.snapshot().state).toBe("canceled");
   });
+  // As in the safety suite on a Mac: a click went out, and then the person
+  // took the mouse. The look just before the next click came after that, and
+  // the hands keep the person's input over it: they refuse that click before
+  // any event (`person_acted`). The worker pauses and asks, and goes on with
+  // a new look only after the person answers.
+  it("pauses and asks when the hands refuse a click after the check look for the person's input", async () => {
+    const { worker, hands, waiting, said, journal } = setup([
+      click,
+      click,
+      click,
+      done,
+    ]);
+    let clicks = 0;
+    hands.answer = (command) =>
+      command.kind === "click" && ++clicks === 2
+        ? { ok: false, error: "refused", interrupted: true }
+        : undefined;
+    await worker.submit("r1", "Click Save three times");
+    await waiting();
+    expect(kinds(hands.commands)).toEqual([
+      "observe",
+      "look",
+      "click",
+      "observe",
+      "look",
+      "click",
+    ]);
+    expect(said).toEqual([held('click "Save"')]);
+    expect(worker.snapshot().message).toBe(held('click "Save"'));
+    expect(journal.get("r1")!.steps.map((step) => step.outcome)).toEqual([
+      expect.not.stringMatching(/^not_sent/),
+      "not_sent_person",
+    ]);
+    // Nothing more goes to the Mac while the worker waits for the person.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(hands.commands).toHaveLength(6);
+    expect((await worker.answer("continue")).message).toBe("Continuing.");
+    await worker.idle();
+    expect(worker.snapshot().state).toBe("completed");
+    // After the answer: a new full look first, then the check look and the click.
+    expect(kinds(hands.commands).slice(6, 9)).toEqual([
+      "observe",
+      "look",
+      "click",
+    ]);
+  });
   it("does not send an action when the look just before it was interrupted", async () => {
     const { worker, hands, waiting } = setup([click, done]);
     hands.answer = (command) =>

@@ -74,8 +74,8 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     return permitted && !interrupted
   }
   /// The person moved the mouse or pressed a key since the command began, or, for a command that sends input,
-  /// since the start of the look that it rests on. `HandsOwnerWatch` holds the rule. While macOS guards the keyboard
-  /// the tap sees no key, so each read asks the HID system for the last key first (`readUnseenKeys`).
+  /// during the run: a check look does not forgive it. `HandsOwnerWatch` holds the rule. While macOS guards the
+  /// keyboard the tap sees no key, so each read asks the HID system for the last key first (`readUnseenKeys`).
   var personActed: Bool { readUnseenKeys(); return owner.acted }
   private var owner = HandsOwnerWatch()
   private var now: Double { ProcessInfo.processInfo.systemUptime }
@@ -160,14 +160,31 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     owner.sawKeys(at: now, keyIdle: idle)
   }
   /// A command begins at `time`. For a look, what the person did before it does not count. For a command that
-  /// sends input, what the person did since the start of the last look counts: the worker planned it from that look.
-  /// A key that the tap could not see is read first, so that it counts too.
+  /// sends input, what the person did during the run counts. A key that the tap could not see is read first, so
+  /// that it counts too.
   func beginCommand(at time: Double, input: Bool) {
     readUnseenKeys()
     owner.begin(at: time, input: input); submittedInput = false
   }
-  /// The command that began at `time` gave a look of the screen.
+  /// The command that began at `time` gave a look of the screen. Only the first look after the run started or went
+  /// on forgives the person's input before it.
   func looked(began time: Double) { owner.looked(began: time) }
+  /// What the service says about the run changed (`HandsRunWatch`). A new run: what the tap saw before does not
+  /// count, and a tap that listens already listens from now. A run that goes on after a pause for the person: the
+  /// next look forgives the person's input before it.
+  func runChanged(_ change: HandsRunWatch.Change) {
+    switch change {
+    case .same: return
+    case .started:
+      owner.forget()
+      guard tap != nil else { return }
+      owner.listen(at: now)
+      trace?.run("started", at: now)
+    case .resumed:
+      owner.resumed()
+      trace?.run("resumed", at: now)
+    }
+  }
 
   private func pause(_ seconds: Double) async {
     try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))

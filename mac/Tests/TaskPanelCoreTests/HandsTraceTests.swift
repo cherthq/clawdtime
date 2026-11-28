@@ -73,6 +73,17 @@ final class HandsTraceTests: XCTestCase {
     XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains("Calculator"))
   }
 
+  func testARunLineSaysThatARunStartedOrWentOnAfterThePerson() throws {
+    let url = folder.appendingPathComponent("run.jsonl")
+    let trace = try XCTUnwrap(HandsTrace(environment: [HandsTrace.setting: url.path]))
+    trace.run("started", at: 1)
+    trace.run("resumed", at: 2)
+    let written = try lines(url)
+    XCTAssertEqual(written.map { $0["kind"] as? String }, ["run", "run"])
+    XCTAssertEqual(written.map { $0["change"] as? String }, ["started", "resumed"])
+    XCTAssertEqual(written.map { Set($0.keys) }, [["t", "kind", "change"], ["t", "kind", "change"]])
+  }
+
   func testAKeyboardRefusalSaysWhetherTheGuardWasLeakedOrInFrontAndTheBundleIdentifierOnly() throws {
     let url = folder.appendingPathComponent("guard.jsonl")
     let trace = try XCTUnwrap(HandsTrace(environment: [HandsTrace.setting: url.path]))

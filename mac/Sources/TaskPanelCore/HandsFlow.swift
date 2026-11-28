@@ -39,8 +39,8 @@ public enum HandsGate {
   /// Nil: the event may go. Otherwise nothing is sent, and this is what the worker hears.
   /// - `stopped`: Stop on the bar, or Escape held, at this Mac.
   /// - `watching` and `personActed`: the tap listens, and the person moved the mouse or pressed
-  ///   a key since the command began. What the worker checked may be another place now, so the
-  ///   worker pauses and asks.
+  ///   a key since the command began, or, for input, during the run (`HandsOwnerWatch`). What the
+  ///   worker checked may be another place now, so the worker pauses and asks.
   /// - `run`: what the service says now, read just before the event. Nil when it did not
   ///   answer. A stop that came through the chat, a call or the panel shows here as `stopping`.
   /// - `keyboardHidden`: the guard of the keyboard holds this input back (`KeyboardGuard.holdsBack`): an app guards
@@ -80,17 +80,21 @@ public enum HandsGate {
 /// What the person did with the mouse and the keys, as the hands keep it between commands. Times are seconds of
 /// one clock, such as the system uptime.
 ///
-/// The worker plans each input from a look. What the person does after that look, also between two commands,
-/// counts for the input: the screen may not be what the worker saw. So a command that sends input starts with
-/// the person's input since the start of the last look that gave the screen, and a look starts clean. A command
-/// that sends nothing (a wait, a closer picture) says only what happened during it.
+/// When the person moves the mouse or presses a key during a run, the worker pauses and asks. So the person's input
+/// during a run holds the next command that sends input, also between two commands and after a check look: the
+/// screen may not be what the worker saw, and the person can still use the Mac. A look of the screen forgives
+/// nothing, with one exception: the first look after the run started, or after it went on from a pause for the
+/// person (`resumed`). That look shows what the person did before it: the request typed in the chat, a click on
+/// the mascot, the work and the answer of the pause. Only the run state from the service tells a resume
+/// (`HandsRunWatch`), never a time. A command that sends nothing (a look, a wait, a closer picture) says only what
+/// happened during it.
 ///
 /// Only input that a device of the Mac gave (the mouse, the trackpad, the keyboard) is the person's. The listening
 /// tap also sees events with no mark that no device gave: macOS makes them, for example when a window of ClawdTime
 /// moves, comes up or goes, or when an app comes to the front. So each event with no mark gets the time of the last
 /// input of a device, as the HID system tells it when the tap sees the event. An event that macOS makes during a
-/// long plan then has the time of the person's last real input, from before the look, and holds nothing. Real
-/// input has its own time, also when the tap reads it late.
+/// long plan then has the time of the person's last real input and holds nothing when that input came before the
+/// tap listened or before the first look. Real input has its own time, also when the tap reads it late.
 ///
 /// An event that the hands post resets that idle time too, as input of a device does. So a time within the slack of
 /// the last event that the hands posted (`posted`) is theirs, not the person's.
@@ -100,18 +104,19 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   /// The tap and the HID system are read one after the other, and input gets to the tap a moment after the device
   /// gave it. Input this short a time before a start counts as after it: a doubt counts for the person.
   public static let slack = 0.1
-  /// The person acted during this command, or, for a command that sends input, after the look that it rests on.
+  /// The person acted during this command, or, for a command that sends input, during the run (see the type).
   public private(set) var acted = false
-  /// When the person last moved the mouse or pressed a key.
+  /// When the person last moved the mouse or pressed a key, at or after `from`.
   private var lastInput: Double?
-  /// When the last look that gave the screen began.
-  private var lookBegan: Double?
+  /// The person's input counts from this time, with the slack: from when the tap began to listen, and then from
+  /// the start of the first look after the run started or went on.
+  private var from: Double?
+  /// The run started or went on after a pause for the person, and no look of the screen began since.
+  private var starting = true
   /// When this command began.
   private var commandBegan: Double?
-  /// This command sends input, so it rests on the last look.
+  /// This command sends input.
   private var commandInput = false
-  /// When the tap began to listen. It did not see the input before then.
-  private var listened: Double?
   /// When the hands last posted an event of their own, and the last key or modifier among them.
   public private(set) var ownPost: Double?, ownKey: Double?
   /// macOS guarded the keyboard at a check since the HID system was last read with the guard off.
@@ -119,8 +124,8 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   /// Seconds after a key that the hands posted in which the last key of the HID system is that key.
   public static let ownKeyWindow = 0.5
   public init() {}
-  /// The tap began to listen at `time`.
-  public mutating func listen(at time: Double) { listened = time }
+  /// The tap began to listen at `time`. It did not see the input before then.
+  public mutating func listen(at time: Double) { from = max(from ?? time, time) }
   /// The tap saw an event at `time`. `mark` is the user data of its source. `hidIdle` is the time in seconds since
   /// a device of the Mac last gave input, read just before `time`. An event of the hands counts for nothing. Any
   /// other event is input of the person at `time - hidIdle`. An idle time that cannot be read gives `time`.
@@ -134,7 +139,7 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   }
   /// A device gave input at `time`: the person moved the mouse or pressed a key. True when it counts for this command.
   @discardableResult public mutating func saw(at time: Double) -> Bool {
-    if let listened, time < listened - Self.slack { return false }
+    if let from, time < from - Self.slack { return false }
     lastInput = max(lastInput ?? time, time)
     guard time >= (commandBegan ?? -.infinity) - Self.slack else { return false }
     acted = true
@@ -142,34 +147,36 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   }
   /// While macOS guards the keyboard the tap sees no key. The HID system tells, read at `time`, how many seconds
   /// ago a key last went down (`keyIdle`, see `KeyboardGuard.keyIdle`). That key is the person's input at
-  /// `time - keyIdle`, with the rules and the slack of the tap, when it came after the last look and not in
-  /// `ownKeyWindow` after a key that the hands posted: a posted key resets that idle time too. A read can come later
-  /// than the key: a key after the last look and before a command that sends input still holds that input. True when
-  /// it counts for this command.
+  /// `time - keyIdle`, with the rules and the slack of the tap, when it is not in `ownKeyWindow` after a key that the
+  /// hands posted: a posted key resets that idle time too. A read can come later than the key: a key during the run
+  /// and before a command that sends input still holds that input. True when it counts for this command.
   @discardableResult public mutating func sawKeys(at time: Double, keyIdle: Double?) -> Bool {
     guard let keyIdle, keyIdle.isFinite, keyIdle >= 0, time.isFinite else { return false }
     let key = time - keyIdle
     if let ownKey, key >= ownKey - Self.slack, key <= ownKey + Self.ownKeyWindow { return false }
-    if let lookBegan, key < lookBegan - Self.slack { return false }
+    if let from, key < from - Self.slack { return false }
     if saw(at: key) { return true }
-    guard commandInput, lastInput != nil, actedSinceLook else { return false }
+    guard commandInput else { return false }
     acted = true
     return true
   }
-  /// A command begins at `time`. `input`: it sends input to the Mac, so it rests on the last look.
+  /// A command begins at `time`. `input`: it sends input to the Mac, so the person's input of the run holds it.
   public mutating func begin(at time: Double, input: Bool) {
     commandBegan = time
     commandInput = input
-    acted = input && actedSinceLook
+    acted = input && lastInput != nil
   }
-  /// The command that began at `time` gave a look of the screen.
-  public mutating func looked(began time: Double) { lookBegan = max(lookBegan ?? time, time) }
-  /// The person acted at or after the start of the last look, or acted with no look at all.
-  private var actedSinceLook: Bool {
-    guard let lastInput else { return false }
-    guard let lookBegan else { return true }
-    return lastInput >= lookBegan - Self.slack
+  /// The command that began at `time` gave a look of the whole screen. Only the first look after the run started
+  /// or went on forgives the person's input before it. Input during that look still counts.
+  public mutating func looked(began time: Double) {
+    guard starting, time.isFinite else { return }
+    starting = false
+    from = max(from ?? time, time)
+    if let lastInput, lastInput < time - Self.slack { self.lastInput = nil }
   }
+  /// The run waited for the person and goes on now (`HandsRunWatch`): the next look of the screen forgives the
+  /// person's input before it.
+  public mutating func resumed() { starting = true }
   /// The hands posted an event of their own at `time`, just after it went. `key`: a key or a modifier.
   public mutating func posted(at time: Double, key: Bool) {
     guard time.isFinite else { return }
@@ -184,12 +191,35 @@ public struct HandsOwnerWatch: Equatable, Sendable {
     defer { blind = false }
     return blind
   }
-  /// The tap stopped listening: what it saw before says nothing about later. The posts of the hands still reset the
-  /// idle time of the HID system, so they stay.
+  /// The tap stopped listening, or a new run began: what the tap saw before says nothing about later. The posts of
+  /// the hands still reset the idle time of the HID system, so they stay.
   public mutating func forget() {
     let posts = (ownPost, ownKey)
     self = HandsOwnerWatch()
     (ownPost, ownKey) = posts
+  }
+}
+
+/// What the hands read of the run in each answer of the service, for the person's input (`HandsOwnerWatch`).
+/// `started`: a new run, also when the panel did not read the end of the one before (its steps count from 0 again).
+/// `resumed`: the run waited for the person (`waiting_for_person`: a pause, a question, a yes for an action) and
+/// runs again. A pause that ends in Stop or in the end of the run is no resume.
+public struct HandsRunWatch: Equatable, Sendable {
+  public enum Change: Equatable, Sendable { case same, started, resumed }
+  /// The last run that was active, as read.
+  private var last: HandsNext.Run?
+  /// The run waited for the person since it last ran.
+  private var waited = false
+  public init() {}
+  public mutating func read(_ run: HandsNext.Run) -> Change {
+    guard run.active else { last = nil; waited = false; return .same }
+    defer { last = run }
+    let waits = run.state == "waiting_for_person"
+    guard let last, run.step >= last.step else { waited = waits; return .started }
+    if waits { waited = true; return .same }
+    guard waited, run.state == "running" else { return .same }
+    waited = false
+    return .resumed
   }
 }
 

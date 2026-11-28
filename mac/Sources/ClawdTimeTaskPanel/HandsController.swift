@@ -48,6 +48,8 @@ import TaskPanelCore
   private var ledger = HandsLedger()
   private var stop = HandsStop()
   private var run: HandsNext.Run?
+  /// A new run, and a run that goes on after a pause for the person, as the service says (`HandsRunWatch`).
+  private var runs = HandsRunWatch()
   /// The worker runs, or a command waits: the bar is up and the tap listens.
   private var live = false
   private var label = ""
@@ -238,7 +240,10 @@ import TaskPanelCore
   /// The task service that answers now. Another instance counts its commands from the start again.
   func service(instance: String) {
     // Another service can have another engine: read it again at once.
-    if instance != serviceInstance { presentation.reset(); serviceInstance = instance; engineRead = nil; desktop.invalidate() }
+    // Its run is another run too.
+    if instance != serviceInstance {
+      presentation.reset(); serviceInstance = instance; engineRead = nil; desktop.invalidate(); runs = HandsRunWatch()
+    }
     ledger.service(instance)
   }
   private var serviceInstance: String?
@@ -247,6 +252,9 @@ import TaskPanelCore
     // A command that waits counts as a run: the person sees the bar before anything is done.
     let active = next.run.active || next.command != nil
     run = next.run
+    // Only here, between two commands: the person's input of the run holds the next input until the run goes on
+    // after a pause for the person, or a new run begins.
+    input.runChanged(runs.read(next.run))
     stop.observe(active: active)
     if !stop.stopped { input.halted = false }
     guard active else { quiet(); return }
@@ -392,8 +400,8 @@ import TaskPanelCore
     if keyboardHeld, input.watching { heldDetail = KeyboardGuard.detail(heldGuard?.state ?? .unknown, holderName: heldGuard?.name); showBar() }
     switch outcome {
     case .success(let seen):
-      // A look of the whole screen: the next input rests on it, and the person's input before it no longer counts.
-      // A closer picture shows one part only, so it is no such look.
+      // A look of the whole screen. The first one after the run started or went on after a pause for the person
+      // forgives the person's input before it. A closer picture shows one part only, so it is no such look.
       if seen != nil, !command.isZoom { input.looked(began: began) }
       let result = HandResult.done(seq, observation: seen, interrupted: interrupted, resolvedBundleId: resolvedApp)
       // Contract failure cannot erase an already-submitted external effect.

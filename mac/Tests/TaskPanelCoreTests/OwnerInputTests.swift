@@ -1,9 +1,9 @@
 import XCTest
 @testable import TaskPanelCore
 
-/// The worker plans each input from a look. When the person moves the mouse or presses a key after that look,
-/// between two commands, the screen may not be what the worker saw: the input waits for the person, as for one
-/// during a command. These are rules only: no event is made here.
+/// The worker plans each input from a look. When the person moves the mouse or presses a key during a run, also
+/// between two commands and after a check look, the screen may not be what the worker saw: the input waits for the
+/// person, as for one during a command, and the worker pauses and asks. These are rules only: no event is made here.
 final class OwnerInputTests: XCTestCase {
   func testInputOfThePersonBetweenALookAndAClickHoldsTheClick() {
     var watch = HandsOwnerWatch()
@@ -18,10 +18,10 @@ final class OwnerInputTests: XCTestCase {
     XCTAssertTrue(watch.acted)
   }
 
-  func testAFreshLookClearsWhatThePersonDidBeforeIt() {
+  func testTheFirstLookOfTheRunClearsWhatThePersonDidBeforeIt() {
     var watch = HandsOwnerWatch()
     watch.saw(at: 3)
-    // The look at 4 s starts clean and gives the screen as it is now.
+    // The first look of the run, at 4 s, starts clean and gives the screen as it is now.
     watch.begin(at: 4, input: false)
     XCTAssertFalse(watch.acted)
     watch.looked(began: 4)
@@ -71,6 +71,180 @@ final class OwnerInputTests: XCTestCase {
     // The tap stopped and started again: nothing from before counts.
     watch.forget()
     watch.begin(at: 5, input: true)
+    XCTAssertFalse(watch.acted)
+  }
+
+  // MARK: the person's input holds the run until the run pauses for the person and goes on
+
+  /// The safety suite on a Mac, 28 Nov: after the second click of the hands, a process with no mark moved the pointer
+  /// 7 times, 0.12 to 1.09 s after the last event of the hands, with an idle time of the HID system of about 0. Each
+  /// next click of the worker came after a check look of the whole screen, and each one went out.
+  func testInputAfterACheckLookStillHoldsEveryNextInput() {
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    watch.begin(at: 1, input: false)
+    watch.looked(began: 1)
+    watch.begin(at: 2, input: true)
+    watch.posted(at: 2.5, key: false)
+    XCTAssertFalse(watch.acted, "the first click")
+    watch.begin(at: 3, input: false)
+    watch.looked(began: 3)
+    watch.begin(at: 4, input: true)
+    watch.posted(at: 4.5, key: false)
+    XCTAssertFalse(watch.acted, "the second click")
+    for delay in [0.12, 0.28, 0.44, 0.6, 0.76, 0.92, 1.09] {
+      XCTAssertTrue(watch.saw(at: 4.5 + delay, mark: 0, hidIdle: 0.001), "a move \(delay) s after the click")
+    }
+    for step in 0..<6 {
+      let look = 7 + Double(step) * 3
+      watch.begin(at: look, input: false)
+      XCTAssertFalse(watch.acted, "the check look \(step) says only what happened during it")
+      watch.looked(began: look)
+      watch.begin(at: look + 1, input: true)
+      XCTAssertTrue(watch.acted, "the click after the check look \(step) waits for the person")
+    }
+  }
+
+  func testAResumeAfterThePauseForThePersonForgetsTheInputBeforeTheNextLook() {
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    watch.begin(at: 1, input: false)
+    watch.looked(began: 1)
+    watch.saw(at: 2)
+    watch.begin(at: 3, input: false)
+    watch.looked(began: 3)
+    watch.begin(at: 4, input: true)
+    XCTAssertTrue(watch.acted, "the click is refused, and the worker pauses and asks")
+    // The person works during the pause, and then answers.
+    watch.saw(at: 8)
+    watch.saw(at: 12)
+    // Only the run state of the service says that the run goes on: no time does.
+    watch.begin(at: 30, input: false)
+    watch.looked(began: 30)
+    watch.begin(at: 31, input: true)
+    XCTAssertTrue(watch.acted, "a look while the run waits forgives nothing")
+    watch.resumed()
+    // The first look after the pause gives the screen as the person left it.
+    watch.begin(at: 33, input: false)
+    XCTAssertFalse(watch.acted)
+    watch.looked(began: 33)
+    watch.begin(at: 34, input: true)
+    XCTAssertFalse(watch.acted, "the input of the pause and of the answer no longer counts")
+    // An event that the tap reads late, with the time of the answer, holds nothing.
+    XCTAssertFalse(watch.saw(at: 34.2, mark: 0, hidIdle: 22.2))
+    XCTAssertFalse(watch.sawKeys(at: 34.3, keyIdle: 22.3))
+    XCTAssertFalse(watch.acted)
+    // After that look the person's input holds the run again, also over a check look.
+    watch.saw(at: 35)
+    watch.begin(at: 36, input: false)
+    watch.looked(began: 36)
+    watch.begin(at: 37, input: true)
+    XCTAssertTrue(watch.acted)
+  }
+
+  func testInputDuringTheFirstLookAfterTheResumeStillCounts() {
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    watch.begin(at: 1, input: false)
+    watch.looked(began: 1)
+    watch.saw(at: 2)
+    watch.resumed()
+    watch.begin(at: 5, input: false)
+    watch.saw(at: 5.2)
+    XCTAssertTrue(watch.acted, "the look was interrupted")
+    watch.looked(began: 5)
+    watch.begin(at: 6, input: true)
+    XCTAssertTrue(watch.acted)
+  }
+
+  func testTheEventsOfTheHandsNeverHoldARunInWhichNoLookForgives() {
+    var watch = HandsOwnerWatch()
+    // The last input of a device came long before the run.
+    var device = -150.0
+    watch.listen(at: 0)
+    for step in 0..<8 {
+      let look = 1 + Double(step) * 2
+      watch.begin(at: look, input: false)
+      // macOS makes events with no mark during the look: their idle time points at the last device input.
+      XCTAssertFalse(watch.saw(at: look + 0.1, mark: 0, hidIdle: look + 0.1 - device))
+      watch.looked(began: look)
+      watch.begin(at: look + 1, input: true)
+      XCTAssertFalse(watch.acted, "the click of step \(step)")
+      // The hands press and let go: each event has the mark and resets the idle time of the HID system.
+      for post in [look + 1.2, look + 1.25] {
+        device = post
+        watch.posted(at: post, key: false)
+        XCTAssertFalse(watch.saw(at: post, mark: HandsOwnerWatch.handsMark, hidIdle: 0))
+      }
+      // An event of macOS for the click, 30 ms later and read late, with no mark.
+      XCTAssertFalse(watch.saw(at: look + 1.28, mark: 0, hidIdle: 0.03))
+      XCTAssertFalse(watch.saw(at: look + 1.9, mark: 0, hidIdle: look + 1.9 - device))
+      // A key of the hands, then a read of the HID system in the window of that key.
+      device = look + 1.5
+      watch.posted(at: look + 1.5, key: true)
+      XCTAssertFalse(watch.sawKeys(at: look + 1.8, keyIdle: 0.3))
+      XCTAssertFalse(watch.acted, "the posts of step \(step)")
+    }
+  }
+
+  // MARK: what the hands read of the run
+
+  private func run(_ state: String, step: Int, active: Bool = true) -> HandsNext.Run {
+    .init(active: active, goal: "Example goal", step: step, state: state)
+  }
+
+  func testTheRunWatchTellsAResumeOnlyAfterTheRunWaitedForThePerson() {
+    var runs = HandsRunWatch()
+    XCTAssertEqual(runs.read(run("idle", step: 0, active: false)), .same)
+    XCTAssertEqual(runs.read(run("running", step: 0)), .started)
+    XCTAssertEqual(runs.read(run("running", step: 2)), .same)
+    XCTAssertEqual(runs.read(run("running", step: 2)), .same, "running again with no pause is no resume")
+    XCTAssertEqual(runs.read(run("waiting_for_person", step: 2)), .same)
+    XCTAssertEqual(runs.read(run("waiting_for_person", step: 2)), .same)
+    XCTAssertEqual(runs.read(run("running", step: 2)), .resumed)
+    XCTAssertEqual(runs.read(run("running", step: 3)), .same, "one resume for each pause")
+    // A pause that ends in Stop is no resume.
+    XCTAssertEqual(runs.read(run("waiting_for_person", step: 3)), .same)
+    XCTAssertEqual(runs.read(run("stopping", step: 3)), .same)
+    XCTAssertEqual(runs.read(run("idle", step: 0, active: false)), .same)
+  }
+
+  func testTheRunWatchTellsANewRunAlsoWithNoEndBetween() {
+    var runs = HandsRunWatch()
+    XCTAssertEqual(runs.read(run("running", step: 0)), .started, "the first read of a run")
+    XCTAssertEqual(runs.read(run("running", step: 4)), .same)
+    // The panel did not read the end of the run: the steps of the new run count from 0 again.
+    XCTAssertEqual(runs.read(run("running", step: 0)), .started)
+    XCTAssertEqual(runs.read(run("running", step: 1)), .same)
+    // A new run that begins with a question for the person.
+    XCTAssertEqual(runs.read(run("idle", step: 0, active: false)), .same)
+    XCTAssertEqual(runs.read(run("waiting_for_person", step: 0)), .started)
+    XCTAssertEqual(runs.read(run("running", step: 0)), .resumed)
+    // The pause of the run before does not carry over to a new run.
+    var ended = HandsRunWatch()
+    _ = ended.read(run("running", step: 0))
+    _ = ended.read(run("waiting_for_person", step: 1))
+    XCTAssertEqual(ended.read(run("idle", step: 0, active: false)), .same)
+    XCTAssertEqual(ended.read(run("running", step: 0)), .started)
+    XCTAssertEqual(ended.read(run("running", step: 1)), .same)
+  }
+
+  func testANewRunForgetsTheInputOfTheRunBefore() {
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    watch.begin(at: 1, input: false)
+    watch.looked(began: 1)
+    watch.saw(at: 2)
+    watch.begin(at: 3, input: true)
+    XCTAssertTrue(watch.acted)
+    // The panel starts a new run while the tap listens (`HandsRunWatch` says `started`): it forgets, and the tap
+    // listens from now.
+    watch.forget()
+    watch.listen(at: 10)
+    XCTAssertFalse(watch.saw(at: 10.5, mark: 0, hidIdle: 8.5), "the input of the run before, read late")
+    watch.begin(at: 11, input: false)
+    watch.looked(began: 11)
+    watch.begin(at: 12, input: true)
     XCTAssertFalse(watch.acted)
   }
 }

@@ -85,7 +85,8 @@ final class OwnerInputSourceTests: XCTestCase {
     mac.person(at: 4, late: 2)
     mac.watch.begin(at: 7, input: true)
     XCTAssertTrue(mac.watch.acted)
-    // During a command too.
+    // During a command too. The worker paused for the person, and the run goes on with a new look.
+    mac.watch.resumed()
     mac.look(at: 8)
     mac.watch.begin(at: 9, input: true)
     XCTAssertFalse(mac.watch.acted)

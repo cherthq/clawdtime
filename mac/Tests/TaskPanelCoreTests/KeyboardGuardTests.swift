@@ -296,7 +296,7 @@ final class KeyboardGuardTests: XCTestCase {
     XCTAssertTrue(mouse.sawKeys(at: 2.2, keyIdle: 0.1))
   }
 
-  func testAKeyBeforeTheLastLookIsNotThePersons() {
+  func testAKeyBeforeTheFirstLookIsNotThePersonsAndAKeyBetweenTwoLooksIs() {
     var watch = HandsOwnerWatch()
     watch.listen(at: 0)
     watch.begin(at: 1, input: false)
@@ -304,11 +304,20 @@ final class KeyboardGuardTests: XCTestCase {
     watch.begin(at: 4, input: false)
     watch.looked(began: 4)
     watch.begin(at: 9, input: true)
-    // A key at 2 s, between the two looks.
-    XCTAssertFalse(watch.sawKeys(at: 9.1, keyIdle: 7.1))
+    // A key at 0.5 s, before the first look of the run: the person sent the request.
+    XCTAssertFalse(watch.sawKeys(at: 9.05, keyIdle: 8.55))
     XCTAssertFalse(watch.acted)
-    // A key at 5 s, after the last look.
-    XCTAssertTrue(watch.sawKeys(at: 9.2, keyIdle: 4.2))
+    // A key at 2 s, between the two looks: the check look at 4 s does not forgive it.
+    XCTAssertTrue(watch.sawKeys(at: 9.1, keyIdle: 7.1))
+    XCTAssertTrue(watch.acted)
+    // After a pause for the person, the first look forgives the keys before it.
+    watch.resumed()
+    watch.begin(at: 12, input: false)
+    watch.looked(began: 12)
+    watch.begin(at: 13, input: true)
+    XCTAssertFalse(watch.sawKeys(at: 13.1, keyIdle: 2.1), "a key at 11 s, in the pause")
+    XCTAssertFalse(watch.acted)
+    XCTAssertTrue(watch.sawKeys(at: 13.2, keyIdle: 0.7), "a key at 12.5 s, after that look")
     XCTAssertTrue(watch.acted)
   }
 
