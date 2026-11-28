@@ -17,5 +17,8 @@ public struct PanelDesktopSnapshot: Encodable {
   public var checks: [String: Bool] = [:]
   public var counts: [String: Int] = [:]
   public var directionalReason: String?
+  /// Why the read of the hands' input found no surface, or `source_ready`. `reason` is the read of a move to another
+  /// app or desktop, which has the strict rule.
+  public var inputReason: String?
   public init() {}
 }
