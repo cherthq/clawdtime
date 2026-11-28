@@ -123,7 +123,7 @@ final class OwnerInputTests: XCTestCase {
     watch.looked(began: 30)
     watch.begin(at: 31, input: true)
     XCTAssertTrue(watch.acted, "a look while the run waits forgives nothing")
-    watch.resumed()
+    watch.resumed(at: 32)
     // The first look after the pause gives the screen as the person left it.
     watch.begin(at: 33, input: false)
     XCTAssertFalse(watch.acted)
@@ -142,13 +142,50 @@ final class OwnerInputTests: XCTestCase {
     XCTAssertTrue(watch.acted)
   }
 
+  /// quit_app and open_url can need a yes, and go with no look (`look: false`): the worker sends them at once after
+  /// the yes. A yes clicked or typed at this Mac is the person's input, and no look comes to forgive it.
+  func testAYesAtTheMacForAnActionWithNoLookIsForgivenAtTheResume() {
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    watch.begin(at: 1, input: false)
+    watch.looked(began: 1)
+    // The worker asks for a yes to quit an app. The person moves the mouse to Yes and clicks it.
+    watch.saw(at: 5)
+    watch.saw(at: 5.4)
+    // The run goes on: the hands read it at 5.45 s with quit_app.
+    watch.resumed(at: 5.45)
+    watch.begin(at: 5.46, input: true)
+    XCTAssertFalse(watch.acted, "the yes was the person's answer")
+    // The tap reads the click late, with its own time: it was part of the answer.
+    XCTAssertFalse(watch.saw(at: 5.5, mark: 0, hidIdle: 0.1))
+    XCTAssertFalse(watch.sawKeys(at: 5.5, keyIdle: 0.2))
+    XCTAssertFalse(watch.acted)
+    // Input after the read counts.
+    XCTAssertTrue(watch.saw(at: 5.6))
+    XCTAssertTrue(watch.acted)
+    // And a look is needed again: input after the resume holds the next input until the first look after it.
+    watch.begin(at: 7, input: true)
+    XCTAssertTrue(watch.acted)
+  }
+
+  func testANewRunForgetsTheRequestUpToTheReadAlsoWithNoLook() {
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    // The person pressed Return in the chat at 9.95 s, and the hands read the new run at 10 s.
+    watch.started(at: 10, listening: true)
+    XCTAssertFalse(watch.saw(at: 10.02, mark: 0, hidIdle: 0.07), "the Return of the request, read late")
+    watch.begin(at: 10.03, input: true)
+    XCTAssertFalse(watch.acted, "open_url with no look first")
+    XCTAssertTrue(watch.saw(at: 10.2))
+  }
+
   func testInputDuringTheFirstLookAfterTheResumeStillCounts() {
     var watch = HandsOwnerWatch()
     watch.listen(at: 0)
     watch.begin(at: 1, input: false)
     watch.looked(began: 1)
     watch.saw(at: 2)
-    watch.resumed()
+    watch.resumed(at: 4)
     watch.begin(at: 5, input: false)
     watch.saw(at: 5.2)
     XCTAssertTrue(watch.acted, "the look was interrupted")

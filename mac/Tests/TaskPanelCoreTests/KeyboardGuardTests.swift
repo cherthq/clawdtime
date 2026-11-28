@@ -311,7 +311,7 @@ final class KeyboardGuardTests: XCTestCase {
     XCTAssertTrue(watch.sawKeys(at: 9.1, keyIdle: 7.1))
     XCTAssertTrue(watch.acted)
     // After a pause for the person, the first look forgives the keys before it.
-    watch.resumed()
+    watch.resumed(at: 10)
     watch.begin(at: 12, input: false)
     watch.looked(began: 12)
     watch.begin(at: 13, input: true)

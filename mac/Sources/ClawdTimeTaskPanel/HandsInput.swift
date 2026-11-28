@@ -170,18 +170,16 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   /// on forgives the person's input before it.
   func looked(began time: Double) { owner.looked(began: time) }
   /// What the service says about the run changed (`HandsRunWatch`). A new run: what the tap saw before does not
-  /// count, and a tap that listens already listens from now. A run that goes on after a pause for the person: the
-  /// next look forgives the person's input before it.
+  /// count, and a tap that listens already listens from now. A new run, and a run that goes on after a pause for the
+  /// person: the person's input up to now was the request or the answer, and the next look forgives the input before it.
   func runChanged(_ change: HandsRunWatch.Change) {
     switch change {
     case .same: return
     case .started:
-      owner.forget()
-      guard tap != nil else { return }
-      owner.listen(at: now)
-      trace?.run("started", at: now)
+      owner.started(at: now, listening: tap != nil)
+      if tap != nil { trace?.run("started", at: now) }
     case .resumed:
-      owner.resumed()
+      owner.resumed(at: now)
       trace?.run("resumed", at: now)
     }
   }

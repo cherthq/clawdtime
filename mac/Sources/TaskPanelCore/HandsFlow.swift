@@ -82,12 +82,13 @@ public enum HandsGate {
 ///
 /// When the person moves the mouse or presses a key during a run, the worker pauses and asks. So the person's input
 /// during a run holds the next command that sends input, also between two commands and after a check look: the
-/// screen may not be what the worker saw, and the person can still use the Mac. A look of the screen forgives
-/// nothing, with one exception: the first look after the run started, or after it went on from a pause for the
-/// person (`resumed`). That look shows what the person did before it: the request typed in the chat, a click on
-/// the mascot, the work and the answer of the pause. Only the run state from the service tells a resume
-/// (`HandsRunWatch`), never a time. A command that sends nothing (a look, a wait, a closer picture) says only what
-/// happened during it.
+/// screen may not be what the worker saw, and the person can still use the Mac. Two things forgive it. First, the
+/// read of the run state that shows a new run (`started`) or a run that goes on after a pause for the person
+/// (`resumed`): the person's input up to that read was the request or the answer, for example the yes for an action
+/// that the worker then sends with no look. Second, the first look of the whole screen after that read: it shows what
+/// the person did before it. Input after the read and before that look still holds an input. Only the run state from
+/// the service tells a resume (`HandsRunWatch`), never a time. A command that sends nothing (a look, a wait, a closer
+/// picture) says only what happened during it.
 ///
 /// Only input that a device of the Mac gave (the mouse, the trackpad, the keyboard) is the person's. The listening
 /// tap also sees events with no mark that no device gave: macOS makes them, for example when a window of ClawdTime
@@ -116,6 +117,9 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   private var from: Double?
   /// The run started or went on after a pause for the person, and no look of the screen began since.
   private var starting = true
+  /// The person's input at or before this time never counts: the read of a new run or of a resume (`resumed`). No
+  /// slack: the person was asking or answering up to then.
+  private var forgiven: Double?
   /// When this command began.
   private var commandBegan: Double?
   /// This command sends input.
@@ -140,6 +144,7 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   }
   /// A device gave input at `time`: the person moved the mouse or pressed a key. True when it counts for this command.
   @discardableResult public mutating func saw(at time: Double) -> Bool {
+    if let forgiven, time <= forgiven { return false }
     if let from, time < from - Self.slack { return false }
     lastInput = max(lastInput ?? time, time)
     guard time >= (commandBegan ?? -.infinity) - Self.slack else { return false }
@@ -156,6 +161,7 @@ public struct HandsOwnerWatch: Equatable, Sendable {
     let key = time - keyIdle
     if let ownKey, key >= ownKey - Self.slack, key <= ownKey + Self.ownKeyWindow { return false }
     if let from, key < from - Self.slack { return false }
+    if let forgiven, key <= forgiven { return false }
     if saw(at: key) { return true }
     guard commandInput else { return false }
     acted = true
@@ -175,9 +181,21 @@ public struct HandsOwnerWatch: Equatable, Sendable {
     from = max(from ?? time, time)
     if let lastInput, lastInput < time - Self.slack { self.lastInput = nil }
   }
-  /// The run waited for the person and goes on now (`HandsRunWatch`): the next look of the screen forgives the
-  /// person's input before it.
-  public mutating func resumed() { starting = true }
+  /// The hands read at `time` that the run waited for the person and goes on now (`HandsRunWatch`). The person's input
+  /// up to then was the answer: it no longer counts. Input after it counts until the next look of the screen.
+  public mutating func resumed(at time: Double) {
+    starting = true
+    guard time.isFinite else { return }
+    forgiven = max(forgiven ?? time, time)
+    if let lastInput, lastInput <= time { self.lastInput = nil; acted = false }
+  }
+  /// The hands read a new run at `time` (`HandsRunWatch`). What the tap saw before says nothing about it, and the
+  /// person's request up to then does not count. `listening`: the tap listens now, and so from `time`.
+  public mutating func started(at time: Double, listening: Bool) {
+    forget()
+    if listening { listen(at: time) }
+    resumed(at: time)
+  }
   /// The hands posted an event of their own at `time`, just after it went. `key`: a key or a modifier.
   public mutating func posted(at time: Double, key: Bool) {
     guard time.isFinite else { return }
