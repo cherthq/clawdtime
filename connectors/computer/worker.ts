@@ -238,12 +238,10 @@ const takeoverText =
  * person does. It says nothing about the person's mouse or keys.
  */
 export const keyboardGuardText = (guard: KeyboardGuard) => {
-  const after = " Then ask me again.";
-  if (guard.kind === "own")
-    return `ClawdTime guards the keyboard for a password field. Click outside that field.${after}`;
-  if (!guard.holder)
-    return `macOS guards the keyboard for a password field. Click outside that field.${after}`;
-  return `${guard.holder} guards the keyboard for a password field. Click outside that field, or quit and open ${guard.holder} again.${after}`;
+  const name = guard.kind === "own" ? "ClawdTime" : guard.holder;
+  if (!name)
+    return "macOS guards the keyboard for a password field. Click outside that field, then ask me again.";
+  return `${name} guards the keyboard for a password field. Click outside that field in ${name}, then ask me again.`;
 };
 /**
  * The pause when an action was held back for the person. `wanted` is what

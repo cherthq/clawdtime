@@ -1123,7 +1123,7 @@ describe("an app guards the keyboard", () => {
     await worker.submit("r1", "Click it");
     await worker.idle();
     const text =
-      "Example Browser guards the keyboard for a password field. Click outside that field, or quit and open Example Browser again. Then ask me again.";
+      "Example Browser guards the keyboard for a password field. Click outside that field in Example Browser, then ask me again.";
     expect(worker.snapshot()).toMatchObject({
       state: "blocked",
       message: text,
@@ -1145,7 +1145,7 @@ describe("an app guards the keyboard", () => {
     await worker.idle();
     expect(worker.snapshot().state).toBe("blocked");
     expect(said.at(-1)).toBe(
-      "Example Browser guards the keyboard for a password field. Click outside that field, or quit and open Example Browser again. Then ask me again.",
+      "Example Browser guards the keyboard for a password field. Click outside that field in Example Browser, then ask me again.",
     );
   });
   it("says macOS when the app cannot be told, and ClawdTime for its own field", async () => {
@@ -1154,14 +1154,14 @@ describe("an app guards the keyboard", () => {
     await unknown.worker.submit("r1", "Click it");
     await unknown.worker.idle();
     expect(unknown.said.at(-1)).toBe(
-      "macOS guards the keyboard for a password field. Click outside that field. Then ask me again.",
+      "macOS guards the keyboard for a password field. Click outside that field, then ask me again.",
     );
     const own = setup([click, done]);
     guarded(own.hands, { kind: "own" });
     await own.worker.submit("r1", "Click it");
     await own.worker.idle();
     expect(own.said.at(-1)).toBe(
-      "ClawdTime guards the keyboard for a password field. Click outside that field. Then ask me again.",
+      "ClawdTime guards the keyboard for a password field. Click outside that field in ClawdTime, then ask me again.",
     );
   });
   it("holds typed text in a leak and names the app that keeps the guard", async () => {
@@ -1173,7 +1173,9 @@ describe("an app guards the keyboard", () => {
     await worker.submit("r1", "Type hello");
     await worker.idle();
     expect(worker.snapshot().state).toBe("blocked");
-    expect(said.at(-1)).toMatch(/^Example Vault guards the keyboard/);
+    expect(said.at(-1)).toBe(
+      "Example Vault guards the keyboard for a password field. Click outside that field in Example Vault, then ask me again.",
+    );
     expect(kinds(hands.commands).at(-1)).toBe("type");
   });
   it("still pauses for the person when the hands say no guard", async () => {

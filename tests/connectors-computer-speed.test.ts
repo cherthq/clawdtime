@@ -14,6 +14,7 @@ import {
   handsWaitLimitMs,
   PanelHands,
   parseHandsCost,
+  keyboardHeaderLimit,
   parseKeyboardGuard,
   type HandsClock,
 } from "../connectors/computer/panel-hands.js";
@@ -519,14 +520,49 @@ describe("the keyboard header of the panel", () => {
       null,
       "",
       "guard=off",
+      "Guard=front",
+      "guard=frontx",
+      "holder=Example",
+    ])
+      expect(parseKeyboardGuard(header)).toBeNull();
+  });
+
+  it("keeps the guard when the name of the app cannot be read", () => {
+    for (const header of [
       "guard=front;holder=",
       "guard=front;holder=%E0%A4%A",
       "guard=front;holder=A B",
       "guard=front;holder=A;holder=B",
-      "Guard=front",
-      `guard=front;holder=${"A".repeat(400)}`,
+      `guard=front;holder=${"A".repeat(600)}`,
     ])
-      expect(parseKeyboardGuard(header)).toBeNull();
+      expect(parseKeyboardGuard(header)).toEqual({ kind: "front" });
+    expect(keyboardHeaderLimit).toBe(512);
+  });
+
+  it("reads the name as the panel writes it: 40 characters, combining marks kept", () => {
+    // 40 characters of three bytes each are longer than 200 when encoded.
+    const wide = "\u6f22".repeat(40);
+    expect(
+      parseKeyboardGuard(`guard=front;holder=${encodeURIComponent(wide)}`),
+    ).toEqual({ kind: "front", holder: wide });
+    // A combining mark stays with its letter, as in the panel.
+    expect(parseKeyboardGuard("guard=front;holder=Cafe%CC%81%20App")).toEqual({
+      kind: "front",
+      holder: "Cafe\u0301 App",
+    });
+    // 40 characters as a person reads them, not 40 code points.
+    const marked = "e\u0301".repeat(45);
+    expect(
+      parseKeyboardGuard(`guard=front;holder=${encodeURIComponent(marked)}`),
+    ).toEqual({ kind: "front", holder: "e\u0301".repeat(40) });
+    // Only decimal digits, as in the panel.
+    expect(parseKeyboardGuard("guard=front;holder=App%C2%B2")).toEqual({
+      kind: "front",
+      holder: "App",
+    });
+    expect(parseKeyboardGuard(`guard=front;holder=${"A".repeat(400)}`)).toEqual(
+      { kind: "front", holder: "A".repeat(40) },
+    );
   });
 
   it("goes from the route of the result to the worker, which names the app", async () => {
@@ -608,7 +644,7 @@ describe("the keyboard header of the panel", () => {
     }
     await until(() => worker.snapshot().state === "blocked");
     expect(said.at(-1)).toBe(
-      "Example Browser guards the keyboard for a password field. Click outside that field, or quit and open Example Browser again. Then ask me again.",
+      "Example Browser guards the keyboard for a password field. Click outside that field in Example Browser, then ask me again.",
     );
   });
 });

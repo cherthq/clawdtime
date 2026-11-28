@@ -126,32 +126,55 @@ export function parseHandsCost(raw: string | null | undefined) {
 }
 
 /**
+ * The longest keyboard header that the panel sends
+ * (`KeyboardGuard.headerLimit`). No name is read from a longer one.
+ */
+export const keyboardHeaderLimit = 512;
+/** The most characters of the name of an app, as a person reads them. */
+const holderLength = 40;
+const characters = new Intl.Segmenter("en", { granularity: "grapheme" });
+
+/**
  * The guard in the keyboard header of the panel. The name of the app is
- * percent-encoded UTF-8, and only its letters, numbers, spaces and a few signs
- * are kept, at most 40 characters. Null for a header that is not one: the
- * result itself is taken all the same.
+ * percent-encoded UTF-8. Only its letters with their combining marks, decimal
+ * digits, spaces and a few signs are kept, at most 40 characters as a person
+ * reads them, with the rule of the panel (`KeyboardGuard.appName`). A name
+ * that cannot be read gives the guard with no name. Null for a header that
+ * names no guard: the result itself is taken all the same.
  */
 export function parseKeyboardGuard(
   raw: string | null | undefined,
 ): KeyboardGuard | null {
-  if (!raw || raw.length > 200) return null;
-  const match =
-    /^guard=(front|own|unknown|leaked)(?:;holder=([A-Za-z0-9%]+))?$/.exec(raw);
+  if (!raw) return null;
+  const match = /^guard=(front|own|unknown|leaked)(?:;(.*))?$/.exec(raw);
   if (!match) return null;
   const kind = match[1] as KeyboardGuard["kind"];
-  if (match[2] === undefined) return { kind };
+  const holder =
+    match[2] !== undefined && raw.length <= keyboardHeaderLimit
+      ? holderName(match[2])
+      : undefined;
+  return holder ? { kind, holder } : { kind };
+}
+
+/** The name in the `holder=` part of the keyboard header, or undefined. */
+function holderName(part: string): string | undefined {
+  const encoded = /^holder=([A-Za-z0-9%]+)$/.exec(part)?.[1];
+  if (encoded === undefined) return undefined;
   let decoded: string;
   try {
-    decoded = decodeURIComponent(match[2]);
+    decoded = decodeURIComponent(encoded);
   } catch {
-    return null;
+    return undefined;
   }
-  const holder = decoded
-    .replace(/[^\p{L}\p{N} .&'()+-]/gu, " ")
+  const line = decoded
+    .replace(/[^\p{L}\p{M}\p{Nd} .&'()+-]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
-  const short = [...holder].slice(0, 40).join("").trim();
-  return short ? { kind, holder: short } : { kind };
+  const short = Array.from(characters.segment(line), (piece) => piece.segment)
+    .slice(0, holderLength)
+    .join("")
+    .trim();
+  return short || undefined;
 }
 
 interface Waiting {

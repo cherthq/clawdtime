@@ -86,15 +86,22 @@ public enum KeyboardGuard: String, CaseIterable, Sendable {
   /// The header of a result that the hands held back for a guarded keyboard. A service that does not know it leaves
   /// it alone, and reads the result as before.
   public static let header = "X-ClawdTime-Hands-Keyboard"
-  /// For example `guard=front;holder=Example%20Browser`. The name is percent-encoded UTF-8. ClawdTime goes with no
-  /// name. In a leak only keys wait, and the header names the app that keeps the guard. Nil when nothing guards the
-  /// keyboard.
+  /// The longest value of the header. The service reads no name from a longer one, and keeps the guard.
+  public static let headerLimit = 512
+  /// For example `guard=front;holder=Example%20Browser`. The name is cut to 40 characters (`appName`) before it is
+  /// percent-encoded as UTF-8, and cut further while the value is longer than `headerLimit`. The guard always goes,
+  /// also when no name fits. ClawdTime goes with no name. In a leak only keys wait, and the header names the app that
+  /// keeps the guard. Nil when nothing guards the keyboard.
   public static func headerValue(_ state: KeyboardGuard, holderName: String?) -> String? {
     guard state != .off else { return nil }
-    var value = "guard=" + state.rawValue
-    if state != .own, let name = appName(holderName),
-      let encoded = name.addingPercentEncoding(withAllowedCharacters: headerSafe) {
-      value += ";holder=" + encoded
+    let value = "guard=" + state.rawValue
+    guard state != .own, var name = appName(holderName) else { return value }
+    while !name.isEmpty {
+      if let encoded = name.addingPercentEncoding(withAllowedCharacters: headerSafe),
+        value.count + ";holder=".count + encoded.count <= headerLimit {
+        return value + ";holder=" + encoded
+      }
+      name = String(name.dropLast()).trimmingCharacters(in: .whitespaces)
     }
     return value
   }
@@ -102,14 +109,15 @@ public enum KeyboardGuard: String, CaseIterable, Sendable {
 
   /// What the bar says while the hands wait for a guarded keyboard: which app guards it, and what the person does.
   public static func detail(_ state: KeyboardGuard, holderName: String?) -> String {
-    let after = " Then ask me again."
-    if state == .own { return "ClawdTime guards the keyboard for a password field. Click outside that field." + after }
-    guard let name = appName(holderName) else { return "macOS guards the keyboard for a password field. Click outside that field." + after }
-    return "\(name) guards the keyboard for a password field. Click outside that field, or quit and open \(name) again." + after
+    guard let name = state == .own ? "ClawdTime" : appName(holderName) else {
+      return "macOS guards the keyboard for a password field. Click outside that field, then ask me again."
+    }
+    return "\(name) guards the keyboard for a password field. Click outside that field in \(name), then ask me again."
   }
 
-  /// The name of an app as the bar and the worker say it: one line of letters, numbers and a few signs, at most
-  /// 40 characters. Nil when nothing is left.
+  /// The name of an app as the bar and the worker say it: one line of letters with their combining marks, decimal
+  /// digits and a few signs, at most 40 characters as a person reads them. Nil when nothing is left. The service reads
+  /// the name with the same rule (`parseKeyboardGuard`).
   public static func appName(_ raw: String?) -> String? {
     guard let raw else { return nil }
     let kept = raw.unicodeScalars.prefix(400).map { scalar -> Character in

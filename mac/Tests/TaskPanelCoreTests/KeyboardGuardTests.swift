@@ -324,15 +324,18 @@ final class KeyboardGuardTests: XCTestCase {
 
   func testTheBarNamesTheAppThatGuardsTheKeyboardAndWhatToDo() {
     XCTAssertEqual(KeyboardGuard.detail(.front, holderName: "Example Browser"),
-                   "Example Browser guards the keyboard for a password field. Click outside that field, or quit and open Example Browser again. Then ask me again.")
+                   "Example Browser guards the keyboard for a password field. Click outside that field in Example Browser, then ask me again.")
+    XCTAssertEqual(KeyboardGuard.detail(.leaked, holderName: "Example Vault"),
+                   "Example Vault guards the keyboard for a password field. Click outside that field in Example Vault, then ask me again.")
     XCTAssertEqual(KeyboardGuard.detail(.unknown, holderName: nil),
-                   "macOS guards the keyboard for a password field. Click outside that field. Then ask me again.")
-    XCTAssertEqual(KeyboardGuard.detail(.own, holderName: "ClawdTime"),
-                   "ClawdTime guards the keyboard for a password field. Click outside that field. Then ask me again.")
+                   "macOS guards the keyboard for a password field. Click outside that field, then ask me again.")
+    XCTAssertEqual(KeyboardGuard.detail(.own, holderName: "Example Panel"),
+                   "ClawdTime guards the keyboard for a password field. Click outside that field in ClawdTime, then ask me again.")
     for state in KeyboardGuard.allCases {
       for name in ["Example Browser", nil] as [String?] {
         let text = KeyboardGuard.detail(state, holderName: name)
         XCTAssertFalse(text.lowercased().contains("mouse"), text)
+        XCTAssertFalse(text.lowercased().contains("quit"), text)
         XCTAssertFalse(text.contains("\u{2014}") || text.contains("\u{2013}"), text)
       }
     }
@@ -351,9 +354,32 @@ final class KeyboardGuardTests: XCTestCase {
     // A name in another script goes as ASCII, and control characters do not go.
     XCTAssertEqual(KeyboardGuard.headerValue(.front, holderName: "Café\nApp"), "guard=front;holder=Caf%C3%A9%20App")
     let long = KeyboardGuard.headerValue(.front, holderName: String(repeating: "A", count: 300)) ?? ""
-    XCTAssertTrue(long.hasPrefix("guard=front;holder=AAAA"))
-    XCTAssertLessThanOrEqual(long.count, 200)
+    XCTAssertEqual(long, "guard=front;holder=" + String(repeating: "A", count: 40))
     XCTAssertEqual(KeyboardGuard.headerValue(.front, holderName: "\u{0007}"), "guard=front")
+  }
+
+  func testTheNameIsCutTo40CharactersBeforeItIsEncodedAndTheGuardAlwaysGoes() {
+    XCTAssertEqual(KeyboardGuard.headerLimit, 512)
+    // 40 characters of a script with three bytes each: the whole name fits.
+    let wide = KeyboardGuard.headerValue(.front, holderName: String(repeating: "\u{6F22}", count: 50)) ?? ""
+    XCTAssertTrue(wide.hasPrefix("guard=front;holder=%E6%BC%A2"))
+    XCTAssertLessThanOrEqual(wide.count, KeyboardGuard.headerLimit)
+    let name = wide.components(separatedBy: "holder=").last?.removingPercentEncoding
+    XCTAssertEqual(name, String(repeating: "\u{6F22}", count: 40))
+    // Characters with many marks each: the name is cut further until the header fits, and the guard always goes.
+    let marked = String(repeating: "e" + String(repeating: "\u{0301}", count: 20), count: 40)
+    for state in [KeyboardGuard.front, .unknown, .leaked] {
+      let value = KeyboardGuard.headerValue(state, holderName: marked) ?? ""
+      XCTAssertTrue(value.hasPrefix("guard=" + state.rawValue), value)
+      XCTAssertLessThanOrEqual(value.count, KeyboardGuard.headerLimit)
+    }
+  }
+
+  func testTheNameKeepsItsCombiningMarks() {
+    XCTAssertEqual(KeyboardGuard.appName("Cafe\u{0301} App"), "Cafe\u{0301} App")
+    XCTAssertEqual(KeyboardGuard.headerValue(.front, holderName: "Cafe\u{0301}"), "guard=front;holder=Cafe%CC%81")
+    // Only decimal digits: a raised two is no number of the name.
+    XCTAssertEqual(KeyboardGuard.appName("App\u{00B2}"), "App")
   }
 
   func testTheTraceKeepsACleanBundleIdentifierOnly() {
