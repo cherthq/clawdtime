@@ -311,7 +311,7 @@ describe("one line for what ClawdTime is, and prompts for a coding agent", () =>
       /<section\b[^>]*class="hero\b[^>]*>([\s\S]*?)<\/section>/,
     )![1]!;
     expect(visible(hero)).toContain(ambitionLine);
-    expect(visible(hero)).toContain("Talk to your Mac. It does the work.");
+    expect(visible(hero)).toContain("FaceTime your Mac. It does the work.");
     // Built on Chert links to Chert, the company that runs the FaceTime lines.
     expect(hero).toMatch(
       /<a\b[^>]*href="https:\/\/www\.trychert\.com"[^>]*>\s*Built on Chert\s*<\/a\s*>/,
@@ -414,7 +414,7 @@ describe("plain words for a first-time visitor", () => {
       /<section\b[^>]*class="hero\b[^>]*>([\s\S]*?)<\/section>/,
     )![1]!;
     expect(visibleText(hero.match(/<h1[\s\S]*?<\/h1>/)![0]).trim()).toMatch(
-      /^Talk to your Mac\./,
+      /^FaceTime your Mac\./,
     );
     // The download comes before the command, and the hero has no other button.
     expect(hero.indexOf('href="/download"')).toBeLessThan(
