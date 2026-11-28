@@ -47,14 +47,19 @@ public enum HandsGate {
   ///   then sees none of the person's keys, and so no Escape held for Stop either. The person counts as one who
   ///   holds the keyboard: nothing is sent, whatever the kind of input, and the worker asks.
   public static func refusal(stopped: Bool, watching: Bool, personActed: Bool, keyboardHidden: Bool = false, run: HandsNext.Run?) -> HandError? {
-    if stopped { return .stoppedByPerson }
-    if watching && personActed { return .refused }
-    if keyboardHidden { return .refused }
+    check(stopped: stopped, watching: watching, personActed: personActed, keyboardHidden: keyboardHidden, run: run)?.error
+  }
+  /// The same rule as `refusal`, with the name of the check that refuses, for the trace of the hands.
+  public static func check(stopped: Bool, watching: Bool, personActed: Bool, keyboardHidden: Bool = false,
+                           run: HandsNext.Run?) -> (check: HandsCheck, error: HandError)? {
+    if stopped { return (.stopped, .stoppedByPerson) }
+    if watching && personActed { return (.personActed, .refused) }
+    if keyboardHidden { return (.keyboardHidden, .refused) }
     // With no word from the service nothing is sent: its result could not be posted either.
-    guard let run else { return .failed }
-    if run.state == "stopping" { return .stoppedByPerson }
+    guard let run else { return (.serviceSilent, .failed) }
+    if run.state == "stopping" { return (.serviceStopping, .stoppedByPerson) }
     // Only a request that runs may act. One that ended or waits for the person sends nothing.
-    return run.active && run.state == "running" ? nil : .refused
+    return run.active && run.state == "running" ? nil : (.runNotRunning, .refused)
   }
   /// The result says that the person took the Mac: the worker then pauses and asks. Without the tap nobody
   /// listened, so nothing is said about the person.
@@ -101,15 +106,18 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   /// The tap saw an event at `time`. `mark` is the user data of its source. `hidIdle` is the time in seconds since
   /// a device of the Mac last gave input, read just before `time`. An event of the hands counts for nothing. Any
   /// other event is input of the person at `time - hidIdle`. An idle time that cannot be read gives `time`.
-  public mutating func saw(at time: Double, mark: Int64, hidIdle: Double) {
-    guard mark != Self.handsMark else { return }
-    saw(at: time - (hidIdle.isFinite && hidIdle > 0 ? hidIdle : 0))
+  /// True when the event counted as the person's input for this command.
+  @discardableResult public mutating func saw(at time: Double, mark: Int64, hidIdle: Double) -> Bool {
+    guard mark != Self.handsMark else { return false }
+    return saw(at: time - (hidIdle.isFinite && hidIdle > 0 ? hidIdle : 0))
   }
-  /// A device gave input at `time`: the person moved the mouse or pressed a key.
-  public mutating func saw(at time: Double) {
-    if let listened, time < listened - Self.slack { return }
+  /// A device gave input at `time`: the person moved the mouse or pressed a key. True when it counts for this command.
+  @discardableResult public mutating func saw(at time: Double) -> Bool {
+    if let listened, time < listened - Self.slack { return false }
     lastInput = max(lastInput ?? time, time)
-    if time >= (commandBegan ?? -.infinity) - Self.slack { acted = true }
+    guard time >= (commandBegan ?? -.infinity) - Self.slack else { return false }
+    acted = true
+    return true
   }
   /// A command begins at `time`. `input`: it sends input to the Mac, so it rests on the last look.
   public mutating func begin(at time: Double, input: Bool) {

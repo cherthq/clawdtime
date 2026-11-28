@@ -783,6 +783,31 @@ await desktopCli(["--state", ${JSON.stringify(f.state)}, "--project", ${JSON.str
       vi.unstubAllEnvs();
     }
   });
+  it("passes the trace file of the hands only to the panel, and none when it is not set", async () => {
+    const f = fixture();
+    vi.stubEnv("CLAWDTIME_HANDS_TRACE", "/private/tmp/hands-trace.jsonl");
+    try {
+      await f.run();
+      await f.run();
+      const calls = f.spawnMock.mock.calls;
+      expect(calls[0]![2]).not.toHaveProperty("env.CLAWDTIME_HANDS_TRACE");
+      for (const call of calls.slice(1))
+        expect(call[2]).toMatchObject({
+          env: { CLAWDTIME_HANDS_TRACE: "/private/tmp/hands-trace.jsonl" },
+        });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const g = fixture();
+    vi.stubEnv("CLAWDTIME_HANDS_TRACE", undefined);
+    try {
+      await g.run();
+      for (const call of g.spawnMock.mock.calls)
+        expect(call[2]).not.toHaveProperty("env.CLAWDTIME_HANDS_TRACE");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it("passes the Mac app that owns the desktop only to the panel, and none without the app", async () => {
     const f = fixture();
     vi.stubEnv("CLAWDTIME_APP_BUNDLE", "/Applications/ClawdTime.app");

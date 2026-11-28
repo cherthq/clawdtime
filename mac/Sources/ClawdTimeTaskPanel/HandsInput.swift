@@ -10,7 +10,8 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   // The tap's source is on the main run loop, so this is the main thread.
   if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
     // macOS switched the tap off. This notice carries no event: nothing of it is read.
-    if let input { MainActor.assumeIsolated { input.listenAgain() } }
+    let timeout = type == .tapDisabledByTimeout
+    if let input { MainActor.assumeIsolated { input.listenAgain(timeout: timeout) } }
     return nil
   }
   if let input {
@@ -18,7 +19,11 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     let isKey = type == .keyDown || type == .keyUp
     let keyCode = isKey ? event.getIntegerValueField(.keyboardEventKeycode) : -1
     let repeated = isKey && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-    MainActor.assumeIsolated { input.saw(type, mark: mark, keyCode: keyCode, repeated: repeated) }
+    // The source of the event is read only for the trace of the hands, and only when it is on.
+    let traced = HandsInput.tracing && mark != HandsOwnerWatch.handsMark
+    let pid = traced ? event.getIntegerValueField(.eventSourceUnixProcessID) : 0
+    let state = traced ? event.getIntegerValueField(.eventSourceStateID) : 0
+    MainActor.assumeIsolated { input.saw(type, mark: mark, keyCode: keyCode, repeated: repeated, pid: pid, state: state) }
   }
   return Unmanaged.passUnretained(event)
 }
@@ -33,6 +38,18 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   /// Every kind of input, for the idle time of the devices.
   private static let anyInput = CGEventType(rawValue: ~0)!
   private let source: CGEventSource?
+  /// The trace of the hands (`CLAWDTIME_HANDS_TRACE`). Nil, and so no cost, when it is off.
+  let trace = HandsTrace.shared
+  nonisolated static let tracing = HandsTrace.shared != nil
+  /// When the hands last posted an event of their own. Kept only for the trace.
+  private var lastOwnPost: Double?
+  /// The command that runs now, for the lines of the trace.
+  var traceCommand: (kind: String, seq: Int)?
+  /// Writes that `check` refused at `site`, and gives `error`.
+  func refused<T>(_ error: HandError, _ check: HandsCheck, at site: StaticString) -> Result<T, HandError> {
+    trace?.refusal(check, site: site, command: traceCommand?.kind, seq: traceCommand?.seq, at: now)
+    return .failure(error)
+  }
   /// Stop was pressed: nothing more is sent, and a held button is let go.
   var halted = false
   /// Rechecked between event-loop waits; never suppresses a necessary button/key release.
@@ -96,6 +113,7 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     event.flags = flags
     event.setIntegerValueField(.eventSourceUserData, value: Self.mark)
     event.post(tap: .cghidEventTap)
+    if trace != nil { lastOwnPost = now }
   }
   private func mouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton = .left, clicks: Int64 = 0) {
     let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button)
@@ -312,13 +330,16 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
       let up = CGEvent(keyboardEventSource: source, virtualKey: shortcut.code, keyDown: false) else { return .failure(.failed) }
     if let refusal = await allowed() { return .failure(refusal) }
     guard !halted, !Task.isCancelled else { return .failure(.stoppedByPerson) }
-    guard watching, !personActed else { return .failure(.refused) }
+    guard watching else { return refused(.refused, .notWatching, at: "desktop_shortcut") }
+    guard !personActed else { return refused(.refused, .personActed, at: "desktop_shortcut") }
     guard AXIsProcessTrusted() else { return .failure(.noAccessibility) }
     guard CGPreflightScreenCaptureAccess() else { return .failure(.noScreenRecording) }
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
-      session[kCGSessionOnConsoleKey as String] as? Bool == true, session["CGSSessionScreenIsLocked"] as? Bool != true else { return .failure(.refused) }
+      session[kCGSessionOnConsoleKey as String] as? Bool == true, session["CGSSessionScreenIsLocked"] as? Bool != true else {
+      return refused(.refused, .sessionClosed, at: "desktop_shortcut")
+    }
     guard DesktopShortcutConfiguration.isEnabled(shortcut, in: Self.enabledHotKeys()) else { return .failure(.desktopShortcutUnavailable) }
-    guard !keyboardIsOwn else { return .failure(.refused) }
+    guard !keyboardIsOwn else { return refused(.refused, .keyboardOwn, at: "desktop_shortcut") }
     post(down, flags: CGEventFlags(rawValue: shortcut.flags))
     await pause(0.02)
     post(up, flags: CGEventFlags(rawValue: shortcut.flags))
@@ -333,12 +354,15 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
       let release = CGEvent(keyboardEventSource: source, virtualKey: 55, keyDown: false) else { return .failure(.failed) }
     if let refusal = await allowed() { return .failure(refusal) }
     guard !halted, !Task.isCancelled else { return .failure(.stoppedByPerson) }
-    guard watching, !personActed else { return .failure(.refused) }
+    guard watching else { return refused(.refused, .notWatching, at: "previous_app") }
+    guard !personActed else { return refused(.refused, .personActed, at: "previous_app") }
     guard AXIsProcessTrusted() else { return .failure(.noAccessibility) }
     guard CGPreflightScreenCaptureAccess() else { return .failure(.noScreenRecording) }
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
-      session[kCGSessionOnConsoleKey as String] as? Bool == true, session["CGSSessionScreenIsLocked"] as? Bool != true else { return .failure(.refused) }
-    guard !keyboardIsOwn else { return .failure(.refused) }
+      session[kCGSessionOnConsoleKey as String] as? Bool == true, session["CGSSessionScreenIsLocked"] as? Bool != true else {
+      return refused(.refused, .sessionClosed, at: "previous_app")
+    }
+    guard !keyboardIsOwn else { return refused(.refused, .keyboardOwn, at: "previous_app") }
     post(down, flags: .maskCommand)
     // Once down was submitted, always release both keys, including on Stop.
     await pause(0.02)
@@ -386,6 +410,7 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     CGEvent.tapEnable(tap: made, enable: true)
     tap = made; tapSource = loop
     owner.listen(at: now)
+    trace?.tap(listening: true, at: now)
   }
   func unwatch() {
     guard let tap else { return }
@@ -395,16 +420,28 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     self.tap = nil; tapSource = nil; escapeDown = nil; watchTried = nil
     // Nobody listens now: what the tap saw says nothing about later.
     owner.forget()
+    trace?.tap(listening: false, at: now)
   }
-  fileprivate func listenAgain() { if let tap { CGEvent.tapEnable(tap: tap, enable: true) } }
-  fileprivate func saw(_ type: CGEventType, mark: Int64, keyCode: Int64, repeated: Bool) {
+  fileprivate func listenAgain(timeout: Bool) {
+    trace?.tapDisabled(timeout: timeout, at: now)
+    if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+  }
+  /// `pid` and `state` are the process and the state id of the event's source. They are read only for the trace.
+  fileprivate func saw(_ type: CGEventType, mark: Int64, keyCode: Int64, repeated: Bool, pid: Int64, state: Int64) {
     // An event with the mark is the hands' own.
     guard mark != Self.mark else { return }
     // macOS also makes events with no mark, for example when a window of ClawdTime moves or an app comes to the
     // front. The HID system tells when a device last gave input: that is the time of the event for the watch. It is
     // read before the clock, so that real input never gets a time before the one when the device gave it.
     let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: Self.anyInput)
-    owner.saw(at: now, mark: mark, hidIdle: idle)
+    let time = now
+    let counted = owner.saw(at: time, mark: mark, hidIdle: idle)
+    if let trace {
+      // The type number and the source only: never the key, the character or the place.
+      trace.event(type: Int(type.rawValue), pid: pid, sourceState: state, hidIdle: idle,
+                  sessionIdle: CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Self.anyInput),
+                  person: counted, acted: owner.acted, sinceOwn: lastOwnPost.map { time - $0 }, at: time)
+    }
     guard keyCode == Int64(KeyCombo.escapeKey) else { return }
     if type == .keyUp { escapeDown = nil; return }
     guard type == .keyDown, !repeated else { return }

@@ -111,19 +111,22 @@ import TaskPanelCore
       guard let self else { return false }
       if let error = await self.lastCheck() { self.inputRefusal = error; return false }
       // Before the first event of this command the windows in front must be as they were. After it they may change.
-      guard await self.desktop.inputStillCurrent(steady: !self.input.submittedInput) else { self.inputRefusal = .staleObservation; return false }
+      guard await self.desktop.inputStillCurrent(steady: !self.input.submittedInput) else {
+        self.inputRefusal = self.refuse(.staleObservation, .staleObservation, at: "before_input")
+        return false
+      }
       return true
     }
     input.ownWindowAt = { [weak self] place in
       guard let self else { return true }
       guard self.ownWindowTakes(place) else { return false }
-      self.inputRefusal = .targetNotVisible
+      self.inputRefusal = self.refuse(.targetNotVisible, .ownWindow, at: "input")
       return true
     }
     input.ownKeyboard = { [weak self] in
       guard let self else { return true }
       guard Self.keyboardIsOwn else { return false }
-      self.inputRefusal = .refused
+      self.inputRefusal = self.refuse(.refused, .keyboardOwn, at: "input")
       return true
     }
     desktop.onTransition = { [weak self] phase, epoch in
@@ -279,6 +282,23 @@ import TaskPanelCore
   // MARK: one command
 
   private func perform(_ pending: HandsNext.Pending) async -> HandResult {
+    guard let trace = input.trace else { return await performCommand(pending) }
+    input.traceCommand = (pending.command.kind, pending.seq)
+    defer { input.traceCommand = nil }
+    let result = await performCommand(pending)
+    trace.result(command: pending.command.kind, seq: pending.seq, error: result.error, interrupted: result.interrupted == true,
+                 submitted: input.submittedInput, at: ProcessInfo.processInfo.systemUptime)
+    return result
+  }
+  /// Writes to the trace of the hands that `check` refused at `site`, and gives `error`. With the trace off it only
+  /// gives `error`.
+  private func refuse(_ error: HandError, _ check: HandsCheck, at site: StaticString) -> HandError {
+    input.trace?.refusal(check, site: site, command: input.traceCommand?.kind, seq: input.traceCommand?.seq,
+                         at: ProcessInfo.processInfo.systemUptime)
+    return error
+  }
+
+  private func performCommand(_ pending: HandsNext.Pending) async -> HandResult {
     let seq = pending.seq, command = pending.command
     // What this command costs counts from zero, also when it ends before it begins.
     observer.spent = HandsCost(); glided = nil
@@ -294,11 +314,13 @@ import TaskPanelCore
       let age = Date().timeIntervalSince(since)
       if age < 0.25 { await pause(0.25 - age) }
     }
-    if stop.stopped { return .failure(seq, .stoppedByPerson) }
+    if stop.stopped { return .failure(seq, refuse(.stoppedByPerson, .stopped, at: "before_command")) }
     // Both checks are silent. With a right missing nothing runs.
     let accessibility = AXIsProcessTrusted()
     let screenRecording = !command.needsScreenRecording || CGPreflightScreenCaptureAccess()
-    if let missing = command.missingRight(accessibility: accessibility, screenRecording: screenRecording) { return .failure(seq, missing) }
+    if let missing = command.missingRight(accessibility: accessibility, screenRecording: screenRecording) {
+      return .failure(seq, refuse(missing, accessibility ? .noScreenRecording : .noAccessibility, at: "before_command"))
+    }
     let began = ProcessInfo.processInfo.systemUptime
     input.beginCommand(at: began, input: mutates)
     inputRefusal = nil
@@ -307,10 +329,13 @@ import TaskPanelCore
     if heldDetail != nil { heldDetail = nil; showBar() }
     // The worker planned this input from its last look, and the person used the mouse or the keys after that look,
     // between the commands: nothing is sent, and the worker asks, as for input during a command.
-    if mutates, input.watching, input.personActed { presentation.reset(); return .failure(seq, .refused, interrupted: true) }
+    if mutates, input.watching, input.personActed {
+      presentation.reset()
+      return .failure(seq, refuse(.refused, .personActed, at: "before_command"), interrupted: true)
+    }
     // While macOS guards the keyboard the tap sees none of the person's keys, Escape held among them. No input of
     // any kind goes then: the person holds the keyboard, and the worker asks.
-    if mutates, keyboardHidden() { return heldForKeyboard(seq) }
+    if mutates, keyboardHidden() { _ = refuse(.refused, .keyboardHidden, at: "before_command"); return heldForKeyboard(seq) }
     presentation.begin(seq)
     let outcome = await act(command, sequence: seq, label: pending.label, accessibility: accessibility)
     // Without the tap nobody listened, so nothing is said about the person.
@@ -350,7 +375,7 @@ import TaskPanelCore
       return .success(nil)
     }
     // A locked screen, or another person's session in front: the hands do nothing.
-    guard sessionOpen else { return .failure(.refused) }
+    guard sessionOpen else { return .failure(refuse(.refused, .sessionClosed, at: "act")) }
     switch command {
     case .observe(let image, let elements, let reread):
       shield(true)
@@ -366,14 +391,15 @@ import TaskPanelCore
       return await point(command, label: label)
     case .type(let text):
       // The hands never type into ClawdTime itself, and never into a password field.
-      guard await keyboardFree(), !(await focusIsSecure()) else { return .failure(.refused) }
-      if stop.stopped { return .failure(.stoppedByPerson) }
+      guard await keyboardFree() else { return .failure(refuse(.refused, .keyboardOwn, at: "type")) }
+      guard !(await focusIsSecure()) else { return .failure(refuse(.refused, .secureFocus, at: "type")) }
+      if stop.stopped { return .failure(refuse(.stoppedByPerson, .stopped, at: "type")) }
       // The guided cursor goes to the field first. That takes a moment, so Stop and the two checks run again after it.
       // The mascot leaves the field on the way.
       defer { guide.rest() }
       await pointAtKeyboard(label, makeRoom: true)
       if let refusal = await lastCheck() { return .failure(refusal) }
-      guard await desktop.beginInput() else { return .failure(.staleObservation) }
+      guard await desktop.beginInput() else { return .failure(refuse(.staleObservation, .staleObservation, at: "type")) }
       defer { desktop.endInput() }
       guard await mayType() else { return .failure(.refused) }
       showTyping(); defer { endTyping() }
@@ -381,27 +407,28 @@ import TaskPanelCore
       switch await input.type(text, allowed: { [self] in await mayType() }) {
       case .done: return .success(nil)
       case .stopped: return .failure(inputFailure())
-      case .refused: return .failure(.refused)
+      case .refused: return .failure(refuse(.refused, .inputCut, at: "typing"))
       }
     case .key(let combo):
-      guard let keys = KeyCombo.parse(combo), input.keyIsPermitted(keys), await keyboardFree() else { return .failure(.refused) }
+      guard let keys = KeyCombo.parse(combo), input.keyIsPermitted(keys) else { return .failure(refuse(.refused, .keyNotPermitted, at: "key")) }
+      guard await keyboardFree() else { return .failure(refuse(.refused, .keyboardOwn, at: "key")) }
       // No key goes into a password field: not a character, and not a shortcut such as Command V either.
-      guard SecureField.permitsKey(keys, focusSecure: await focusIsSecure()) else { return .failure(.refused) }
-      if stop.stopped { return .failure(.stoppedByPerson) }
+      guard SecureField.permitsKey(keys, focusSecure: await focusIsSecure()) else { return .failure(refuse(.refused, .secureFocus, at: "key")) }
+      if stop.stopped { return .failure(refuse(.stoppedByPerson, .stopped, at: "key")) }
       defer { guide.rest() }
       let changesSurface = CallPresentationKeyPolicy.mayChangeSurface(keys)
       if changesSurface { presentationTransition() }
       await pointAtKeyboard(label, presentTyping: !changesSurface)
       // Stop may have come during the waits above, and the keyboard may be in another place now.
       if let refusal = await lastCheck() { return .failure(refusal) }
-      guard await desktop.beginInput(steady: true) else { return .failure(.staleObservation) }
+      guard await desktop.beginInput(steady: true) else { return .failure(refuse(.staleObservation, .staleObservation, at: "key")) }
       defer { desktop.endInput() }
-      guard !Self.keyboardIsOwn else { return .failure(.refused) }
-      guard SecureField.permitsKey(keys, focusSecure: await focusIsSecure()) else { return .failure(.refused) }
+      guard !Self.keyboardIsOwn else { return .failure(refuse(.refused, .keyboardOwn, at: "key")) }
+      guard SecureField.permitsKey(keys, focusSecure: await focusIsSecure()) else { return .failure(refuse(.refused, .secureFocus, at: "key")) }
       showTyping(); defer { endTyping() }
       return await input.key(keys) ? .success(nil) : .failure(inputFailure())
     case .openApp(let name, let window):
-      guard let safe = HandsTarget.appName(name) else { return .failure(.refused) }
+      guard let safe = HandsTarget.appName(name) else { return .failure(refuse(.refused, .badTarget, at: "open_app")) }
       let resolved = Self.application(named: safe)
       guard case .success(let app) = resolved else {
         if case .failure(let error) = resolved { return .failure(error) }
@@ -432,11 +459,11 @@ import TaskPanelCore
         allowed: { [self] in await lastCheck() }, observer: observer, pointer: { [self] in input.pointer })
     case .openURL(let text, let browser):
       // Only a web address. Another scheme can start a program or a call.
-      guard let url = HandsTarget.webURL(text) else { return .failure(.refused) }
+      guard let url = HandsTarget.webURL(text) else { return .failure(refuse(.refused, .badTarget, at: "open_url")) }
       // A browser by its name: one app that opens web addresses has it, or nothing is opened.
       var opener: URL?
       if let browser {
-        guard let safe = HandsTarget.appName(browser) else { return .failure(.refused) }
+        guard let safe = HandsTarget.appName(browser) else { return .failure(refuse(.refused, .badTarget, at: "open_url")) }
         switch Self.opener(named: safe, of: url) {
         case .success(let app): opener = app
         case .failure(let error): return .failure(error)
@@ -454,7 +481,7 @@ import TaskPanelCore
         return .success(nil)
       } catch { return .failure(.failed) }
     case .quitApp(let name):
-      guard let safe = HandsTarget.appName(name) else { return .failure(.refused) }
+      guard let safe = HandsTarget.appName(name) else { return .failure(refuse(.refused, .badTarget, at: "quit_app")) }
       guard case .success(let url) = Self.application(named: safe) else { return .failure(.notFound) }
       let path = url.resolvingSymlinksInPath().path
       // Only an app that runs and shows in the Dock, and never this panel.
@@ -482,37 +509,44 @@ import TaskPanelCore
   /// A canceled event is not necessarily a user Stop. Keep takeover, permission
   /// loss and stale desktop identity distinct; perform() upgrades partial effects.
   private func inputFailure() -> HandError {
-    if stop.stopped || Task.isCancelled || input.halted { return .stoppedByPerson }
-    if input.personActed || keyboardHeld { return .refused }
-    if let inputRefusal { return inputRefusal }
-    if !AXIsProcessTrusted() { return .noAccessibility }
-    if !CGPreflightScreenCaptureAccess() { return .noScreenRecording }
-    if !sessionOpen || !input.watching { return .refused }
-    return desktop.inputGenerationCurrent ? .refused : .staleObservation
+    if stop.stopped || Task.isCancelled || input.halted { return refuse(.stoppedByPerson, .stopped, at: "input_cut") }
+    if input.personActed { return refuse(.refused, .personActed, at: "input_cut") }
+    if keyboardHeld { return refuse(.refused, .keyboardHidden, at: "input_cut") }
+    // An earlier line of the trace names the check that set it.
+    if let inputRefusal { return refuse(inputRefusal, .inputCut, at: "input_cut") }
+    if !AXIsProcessTrusted() { return refuse(.noAccessibility, .noAccessibility, at: "input_cut") }
+    if !CGPreflightScreenCaptureAccess() { return refuse(.noScreenRecording, .noScreenRecording, at: "input_cut") }
+    if !sessionOpen { return refuse(.refused, .sessionClosed, at: "input_cut") }
+    if !input.watching { return refuse(.refused, .notWatching, at: "input_cut") }
+    return desktop.inputGenerationCurrent ? refuse(.refused, .inputCut, at: "input_cut") : refuse(.staleObservation, .staleObservation, at: "input_cut")
   }
 
   /// The last check before an event goes out, after the glide of the cursor: Stop at this Mac,
   /// the person's own mouse and keys since the command began, and Stop at the service, which is
   /// read once now. Nil: the event may go. `HandsGate` holds the rule.
   private func lastCheck() async -> HandError? {
-    if Task.isCancelled || stop.stopped { return .stoppedByPerson }
-    guard sessionOpen, input.watching else { return .refused }
-    guard AXIsProcessTrusted() else { return .noAccessibility }
-    guard CGPreflightScreenCaptureAccess() else { return .noScreenRecording }
+    if Task.isCancelled || stop.stopped { return refuse(.stoppedByPerson, .stopped, at: "last_check") }
+    guard sessionOpen else { return refuse(.refused, .sessionClosed, at: "last_check") }
+    guard input.watching else { return refuse(.refused, .notWatching, at: "last_check") }
+    guard AXIsProcessTrusted() else { return refuse(.noAccessibility, .noAccessibility, at: "last_check") }
+    guard CGPreflightScreenCaptureAccess() else { return refuse(.noScreenRecording, .noScreenRecording, at: "last_check") }
     // Stop at this Mac, the person's own input and a keyboard that macOS guards need no read of the service.
-    if let refusal = HandsGate.refusal(stopped: stop.stopped, watching: input.watching, personActed: input.personActed,
-                                       keyboardHidden: keyboardHidden(), run: .init(active: true, goal: "", step: 0, state: "running")) { return refusal }
+    if let refusal = HandsGate.check(stopped: stop.stopped, watching: input.watching, personActed: input.personActed,
+                                     keyboardHidden: keyboardHidden(), run: .init(active: true, goal: "", step: 0, state: "running")) {
+      return refuse(refusal.error, refusal.check, at: "last_check")
+    }
     // Coalesce redundant loopback service polls within 80 ms inside the same command.
     if let checkedAt = remoteCheckAt, Date().timeIntervalSince(checkedAt) < 0.08 { return nil }
     // The number of this command is taken already, so this read gives no command: only what the worker does now.
     let now = try? await client?.handsNext(after: ledger.last)
-    guard sessionOpen, input.watching else { remoteCheckAt = nil; return .refused }
-    guard AXIsProcessTrusted() else { remoteCheckAt = nil; return .noAccessibility }
-    guard CGPreflightScreenCaptureAccess() else { remoteCheckAt = nil; return .noScreenRecording }
-    let refusal = HandsGate.refusal(stopped: stop.stopped || Task.isCancelled, watching: input.watching, personActed: input.personActed,
-                                    keyboardHidden: keyboardHidden(), run: now?.run)
+    guard sessionOpen else { remoteCheckAt = nil; return refuse(.refused, .sessionClosed, at: "service_check") }
+    guard input.watching else { remoteCheckAt = nil; return refuse(.refused, .notWatching, at: "service_check") }
+    guard AXIsProcessTrusted() else { remoteCheckAt = nil; return refuse(.noAccessibility, .noAccessibility, at: "service_check") }
+    guard CGPreflightScreenCaptureAccess() else { remoteCheckAt = nil; return refuse(.noScreenRecording, .noScreenRecording, at: "service_check") }
+    let refusal = HandsGate.check(stopped: stop.stopped || Task.isCancelled, watching: input.watching, personActed: input.personActed,
+                                  keyboardHidden: keyboardHidden(), run: now?.run)
     remoteCheckAt = refusal == nil ? Date() : nil
-    return refusal
+    return refusal.map { refuse($0.error, $0.check, at: "service_check") }
   }
   /// macOS guards the keyboard now (Secure Event Input). Each time it does during a command, the command counts as
   /// held back for the person.
@@ -572,7 +606,9 @@ import TaskPanelCore
 
   /// A pointing command: the guided cursor glides to the target with the label of the command, then the real event goes.
   private func point(_ command: HandCommand, label: String) async -> Result<Observation?, HandError> {
-    guard let map = HandsDisplay.main?.map, !command.places.isEmpty, command.places.allSatisfy(map.contains) else { return .failure(.refused) }
+    guard let map = HandsDisplay.main?.map, !command.places.isEmpty, command.places.allSatisfy(map.contains) else {
+      return .failure(refuse(.refused, .offScreen, at: "point"))
+    }
     let places = command.places.map(map.clamp)
     var restore: [() -> Void] = []
     defer { restore.forEach { $0() }; guide.rest() }
@@ -593,7 +629,7 @@ import TaskPanelCore
       // A drag that presses on a password field or drops on one is refused: its text would go out of it or into it.
       let ends = (places[0], places[1])
       let secure = await Task.detached(priority: .userInitiated) { (HandsTree.isSecure(at: ends.0), HandsTree.isSecure(at: ends.1)) }.value
-      guard SecureField.permitsDrag(source: secure.0, target: secure.1) else { return .failure(.refused) }
+      guard SecureField.permitsDrag(source: secure.0, target: secure.1) else { return .failure(refuse(.refused, .secureFocus, at: "drag")) }
       // An end that the tree does not name: the drag goes only on a surface that Accessibility itself gives.
       dragEnds = (secure.0, secure.1)
     }
@@ -603,12 +639,12 @@ import TaskPanelCore
     // one of them goes through to what is behind it, which is what the worker meant.
     // They let clicks through only from here: during the glide the bar keeps its Stop.
     guard await desktop.beginInput(steady: true, places: places, allowCover: allowCover, dragEnds: dragEnds) else {
-      return .failure(.staleObservation)
+      return .failure(refuse(.staleObservation, .staleObservation, at: "point"))
     }
     defer { desktop.endInput() }
     // A place under a small window of the app in front (a list of suggestions, a card) gets no click unless
     // the command explicitly targets an observed cover that has not changed.
-    guard !desktop.inputHides(places, allowCover: allowCover) else { return .failure(.targetNotVisible) }
+    guard !desktop.inputHides(places, allowCover: allowCover) else { return .failure(refuse(.targetNotVisible, .targetHidden, at: "point")) }
     restore = passThrough(places.map(map.flip))
     guard await input.move(to: places[0]) else { return .failure(inputFailure()) }
     // A window of ClawdTime that came up on the way, for example a request with Approve on it, gets no click either.
@@ -659,10 +695,14 @@ import TaskPanelCore
   }
   /// In the middle of typed text: the keyboard is still outside ClawdTime and outside a password field.
   private func mayType() async -> Bool {
-    guard !Self.keyboardIsOwn, await lastCheck() == nil, await desktop.inputStillCurrent(steady: false) else { return false }
-    guard !(await focusIsSecure()) else { return false }
+    guard !Self.keyboardIsOwn else { _ = refuse(.refused, .keyboardOwn, at: "may_type"); return false }
+    // The last check writes its own line to the trace.
+    guard await lastCheck() == nil else { return false }
+    guard await desktop.inputStillCurrent(steady: false) else { _ = refuse(.refused, .staleObservation, at: "may_type"); return false }
+    guard !(await focusIsSecure()) else { _ = refuse(.refused, .secureFocus, at: "may_type"); return false }
     // The reads above wait: the keyboard is read once more after them.
-    return !Self.keyboardIsOwn
+    guard !Self.keyboardIsOwn else { _ = refuse(.refused, .keyboardOwn, at: "may_type"); return false }
+    return true
   }
   /// The field that has the keyboard is a password field: the Accessibility
   /// tree says so, or macOS guards the keyboard as it does for one. An app that
