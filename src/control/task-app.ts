@@ -31,6 +31,7 @@ import { stateRoot } from "../../connectors/agents/hooks.js";
 import { ViewStore } from "../../connectors/agents/view.js";
 import { regionRequestSchema } from "../../connectors/computer/zoom-region.js";
 import { screenShownHeader } from "../../connectors/computer/presentation.js";
+import { handsResumeHeader } from "../../connectors/computer/panel-hands.js";
 
 /**
  * Computer use as the panel routes see it. The hands that see the screen and
@@ -44,8 +45,11 @@ export interface ComputerPort {
   reads?(header: string | null | undefined): void;
   /** The same, held until a command waits or what runs changes, at most `ms`. */
   waitNext?(after: number, ms: number, signal?: AbortSignal): Promise<unknown>;
-  /** The result of one command. False when no command waits for it. `cost` is a header of numbers only. */
-  result(raw: unknown, cost?: string | null): boolean;
+  /**
+   * The result of one command. False when no command waits for it. `cost` is
+   * a header of numbers only. `keyboard` says that a guarded keyboard held it back.
+   */
+  result(raw: unknown, cost?: string | null, keyboard?: string | null): boolean;
   /** Whether computer use is on, what it does now and what it asks. */
   status(): unknown;
   /** Transient presentation metadata, separate from observations and action receipts. */
@@ -53,6 +57,8 @@ export interface ComputerPort {
   presentation?(): unknown;
   /** A call shows the screen now: its video read the presentation a moment ago. */
   screenShown?(): boolean;
+  /** The run goes on by itself after a pause that nobody answered. */
+  resumedByTime?(): boolean;
   /** Where a named thing is on the main display, for the call video only. Read only. */
   region?(name: string): Promise<unknown>;
   /** Stop. Absent where no worker runs. */
@@ -400,16 +406,18 @@ export function createTaskApp(
         // A held read: answered as soon as a command waits or what runs
         // changes. The header tells the panel that it may read again at once.
         // While a call shows the screen the panel's cursor glides at the calm pace.
-        const shown = () => {
+        // A run that goes on by itself after a pause is no answer of the person.
+        const said = () => {
           if (computer.screenShown?.()) c.header(screenShownHeader, "call");
+          if (computer.resumedByTime?.()) c.header(handsResumeHeader, "time");
         };
         if (ms !== undefined && computer.waitNext) {
           const held = await computer.waitNext(after, ms, c.req.raw.signal);
           c.header("X-ClawdTime-Hands-Wait", String(ms));
-          shown();
+          said();
           return c.json(held);
         }
-        shown();
+        said();
         return c.json(computer.next(after));
       });
       app.post("/desktop/hands/result", async (c) => {
@@ -418,6 +426,7 @@ export function createTaskApp(
           ok: computer.result(
             await c.req.json(),
             c.req.header("x-clawdtime-hands-cost"),
+            c.req.header("x-clawdtime-hands-keyboard"),
           ),
         });
       });

@@ -165,6 +165,7 @@ import type {
   HandResult,
   Hands,
   HandsNext,
+  KeyboardGuard,
   Observation,
   Planner,
   StepRecord,
@@ -231,6 +232,17 @@ export const offText =
   "Computer use is off. Turn it on with: clawdtime computer on";
 const takeoverText =
   "You moved the mouse or pressed a key, so I paused. Your next message continues the task.";
+/**
+ * The end when the hands held an input back because the app that gets the
+ * keys guards them, as for a password field. It names that app and what the
+ * person does. It says nothing about the person's mouse or keys.
+ */
+export const keyboardGuardText = (guard: KeyboardGuard) => {
+  const name = guard.kind === "own" ? "ClawdTime" : guard.holder;
+  if (!name)
+    return "macOS guards the keyboard for a password field. Click outside that field, then ask me again.";
+  return `${name} guards the keyboard for a password field. Click outside that field in ${name}, then ask me again.`;
+};
 /**
  * The pause when an action was held back for the person. `wanted` is what
  * the action would have done. No sentence here says that it was done.
@@ -667,7 +679,8 @@ export interface ComputerWorkerOptions {
 }
 
 type Reply =
-  | { kind: "yes" }
+  /** `byTime`: nobody answered. A pause ended by itself with the owner's trust (`resumeDue`). */
+  | { kind: "yes"; byTime?: true }
   | { kind: "text"; text: string }
   /**
    * The person said something else for the request in place of an answer.
@@ -713,6 +726,12 @@ const sameSpeaker = (
 ) => started?.callId === said?.callId;
 interface Run {
   authority?: DesktopExecutionAuthority;
+  /**
+   * The last pause of the run ended by itself with the owner's trust, and
+   * nobody answered it (`resumeDue`). The panel then does not read the
+   * resume as the person's answer (`resumedByTime`).
+   */
+  resumedByTime?: boolean;
   /**
    * Keys that the planner gave to press after its last step (`then`), each
    * as its own step with no new turn. They go only while each step before
@@ -1023,7 +1042,8 @@ const heldForPerson = (handed: Handed) =>
   !handed.over &&
   handed.result?.ok === false &&
   handed.result.error === "refused" &&
-  handed.result.interrupted === true;
+  handed.result.interrupted === true &&
+  handed.result.keyboardGuard === undefined;
 
 /**
  * What two looks can be compared by: the app and the window in front, the
@@ -1407,10 +1427,11 @@ export class ComputerWorker implements DesktopExecutorPort {
       return false;
     run.question = null;
     run.state = "running";
+    run.resumedByTime = true;
     this.say(
       `No message came in ${Math.round(this.resumeMs / 1000)} seconds, so the task continues.`,
     );
-    question.settle({ kind: "yes" });
+    question.settle({ kind: "yes", byTime: true });
     return true;
   }
 
@@ -1497,6 +1518,17 @@ export class ComputerWorker implements DesktopExecutorPort {
       ...(status.guidance ? { guidance: status.guidance } : {}),
       ...(status.waiting ? { waiting: status.waiting } : {}),
     };
+  }
+  /**
+   * The request runs again after a pause that ended by itself with the
+   * owner's trust, and nobody answered it. The panel reads this with the run,
+   * so it does not forgive the person's input as an answer.
+   */
+  resumedByTime(): boolean {
+    const run = this.current;
+    return (
+      run !== null && run.state === "running" && run.resumedByTime === true
+    );
   }
   /** What the panel shows while it serves the hands. */
   run(): HandsNext["run"] {
@@ -1794,6 +1826,7 @@ export class ComputerWorker implements DesktopExecutorPort {
       const resume = () => {
         run.question = null;
         run.state = "running";
+        delete run.resumedByTime;
         question.settle({ kind: "yes" });
       };
       if (kind === "pause") {
@@ -2155,6 +2188,9 @@ export class ComputerWorker implements DesktopExecutorPort {
       if (this.current === run && reply.kind !== "over") {
         if (reply.kind === "text") this.taught(run, reply.text);
         run.state = "running";
+        // Only the clock ends a pause with no answer. Every other reply is the person's.
+        if (reply.kind === "yes" && reply.byTime) run.resumedByTime = true;
+        else delete run.resumedByTime;
         // The person took time to answer: the last look is old now.
         run.fresh = false;
         // The answer itself changes what is in front: the panel takes the
@@ -2274,6 +2310,20 @@ export class ComputerWorker implements DesktopExecutorPort {
     // activation, or continue using its former observation after a transition.
     if (result.error === "input_unknown") {
       this.finish(run, "uncertain", "input_unknown", inputUnknownText);
+    } else if (
+      !result.ok &&
+      result.error === "refused" &&
+      result.keyboardGuard !== undefined
+    ) {
+      // The app that gets the keys guards them: nothing went out with this
+      // command, and no input can go until the person frees the keyboard.
+      // The person did not take the Mac, so this is no pause for them.
+      this.finish(
+        run,
+        "blocked",
+        "keyboard_guarded",
+        keyboardGuardText(result.keyboardGuard),
+      );
     } else if (
       result.error === "transition_unknown" ||
       !verifiedActivation(command, result) ||

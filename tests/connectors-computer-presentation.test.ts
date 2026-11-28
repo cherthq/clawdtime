@@ -496,6 +496,7 @@ describe("native presentation boundary", () => {
     const worker = {
       status: () => ({ enabled: true, state: "running" }),
       run: () => ({ active: true, goal: "Fixture", step: 1, state: "running" }),
+      resumedByTime: () => false,
     } as unknown as ComputerWorker;
     const desktop = {
       authorizePanel(token: string) {

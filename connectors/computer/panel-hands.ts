@@ -25,6 +25,7 @@ import {
   type HandResult,
   type Hands,
   type HandsNext,
+  type KeyboardGuard,
 } from "./ports.js";
 import { LastLook } from "./zoom-region.js";
 
@@ -84,8 +85,19 @@ export const handsCostHeader = "x-clawdtime-hands-cost";
  * does not send it never gets an observe command with targets.
  */
 export const handsReadsHeader = "x-clawdtime-hands-reads";
+/**
+ * The header of a result that the hands held back for a guarded keyboard,
+ * for example `guard=front;holder=Example%20Browser` (`parseKeyboardGuard`).
+ */
+export const handsKeyboardHeader = "x-clawdtime-hands-keyboard";
 /** The header with which the service says that it held a read. */
 export const handsHeldHeader = "x-clawdtime-hands-wait";
+/**
+ * The header of a read with which the service says that the run goes on by
+ * itself after a pause that nobody answered (the owner's trust): its value is
+ * `time`. The panel then does not read the resume as the person's answer.
+ */
+export const handsResumeHeader = "x-clawdtime-hands-resume";
 /** The longest time that one read of the panel is held. */
 export const handsWaitLimitMs = 2000;
 /** How often a held read looks whether what runs changed. */
@@ -117,6 +129,58 @@ export function parseHandsCost(raw: string | null | undefined) {
     if (field) cost[field] = value;
   }
   return cost;
+}
+
+/**
+ * The longest keyboard header that the panel sends
+ * (`KeyboardGuard.headerLimit`). No name is read from a longer one.
+ */
+export const keyboardHeaderLimit = 512;
+/** The most characters of the name of an app, as a person reads them. */
+const holderLength = 40;
+const characters = new Intl.Segmenter("en", { granularity: "grapheme" });
+
+/**
+ * The guard in the keyboard header of the panel. The name of the app is
+ * percent-encoded UTF-8. Only its letters with their combining marks, decimal
+ * digits, spaces and a few signs are kept, at most 40 characters as a person
+ * reads them, with the rule of the panel (`KeyboardGuard.appName`). A name
+ * that cannot be read gives the guard with no name. Null for a header that
+ * names no guard: the result itself is taken all the same.
+ */
+export function parseKeyboardGuard(
+  raw: string | null | undefined,
+): KeyboardGuard | null {
+  if (!raw) return null;
+  const match = /^guard=(front|own|unknown|leaked)(?:;(.*))?$/.exec(raw);
+  if (!match) return null;
+  const kind = match[1] as KeyboardGuard["kind"];
+  const holder =
+    match[2] !== undefined && raw.length <= keyboardHeaderLimit
+      ? holderName(match[2])
+      : undefined;
+  return holder ? { kind, holder } : { kind };
+}
+
+/** The name in the `holder=` part of the keyboard header, or undefined. */
+function holderName(part: string): string | undefined {
+  const encoded = /^holder=([A-Za-z0-9%]+)$/.exec(part)?.[1];
+  if (encoded === undefined) return undefined;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(encoded);
+  } catch {
+    return undefined;
+  }
+  const line = decoded
+    .replace(/[^\p{L}\p{M}\p{Nd} .&'()+-]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const short = Array.from(characters.segment(line), (piece) => piece.segment)
+    .slice(0, holderLength)
+    .join("")
+    .trim();
+  return short || undefined;
 }
 
 interface Waiting {
@@ -298,11 +362,21 @@ export class PanelHands implements Hands {
    * Takes what the panel posts. False when no command waits for that number:
    * a result that comes after the time limit changes nothing. It throws when
    * the body does not have the shape of a result. `cost` is the cost header
-   * of the panel: numbers only, for the timing of the step. A header that is
-   * not one changes nothing.
+   * of the panel: numbers only, for the timing of the step. `keyboard` is its
+   * keyboard header (`parseKeyboardGuard`): it goes with a refusal only. A
+   * header that is not one changes nothing.
    */
-  result(raw: unknown, cost?: string | null): boolean {
-    const result = handResultSchema.parse(raw);
+  result(
+    raw: unknown,
+    cost?: string | null,
+    keyboard?: string | null,
+  ): boolean {
+    const parsed = handResultSchema.parse(raw);
+    const guard = parseKeyboardGuard(keyboard);
+    const result: HandResult =
+      guard && !parsed.ok && parsed.error === "refused"
+        ? { ...parsed, keyboardGuard: guard }
+        : parsed;
     const waiting = this.waiting;
     if (!waiting || waiting.seq !== result.seq) return false;
     this.waiting = undefined;

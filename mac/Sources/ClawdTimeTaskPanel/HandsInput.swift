@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import IOKit
 import TaskPanelCore
 
 /// The listening tap hands every event to the input object that made it. It
@@ -10,15 +11,22 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   // The tap's source is on the main run loop, so this is the main thread.
   if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
     // macOS switched the tap off. This notice carries no event: nothing of it is read.
-    if let input { MainActor.assumeIsolated { input.listenAgain() } }
+    let timeout = type == .tapDisabledByTimeout
+    if let input { MainActor.assumeIsolated { input.listenAgain(timeout: timeout) } }
     return nil
   }
   if let input {
     let mark = event.getIntegerValueField(.eventSourceUserData)
     let isKey = type == .keyDown || type == .keyUp
-    let keyCode = isKey ? event.getIntegerValueField(.keyboardEventKeycode) : -1
+    // A change of the modifiers carries the key of the modifier too: its flags tell a press from a release.
+    let keyCode = isKey || type == .flagsChanged ? event.getIntegerValueField(.keyboardEventKeycode) : -1
+    let kind = HandsOwnerWatch.InputKind(type: type.rawValue, keyCode: keyCode, flags: event.flags.rawValue)
     let repeated = isKey && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-    MainActor.assumeIsolated { input.saw(type, mark: mark, keyCode: keyCode, repeated: repeated) }
+    // The source of the event is read only for the trace of the hands, and only when it is on.
+    let traced = HandsInput.tracing && mark != HandsOwnerWatch.handsMark
+    let pid = traced ? event.getIntegerValueField(.eventSourceUnixProcessID) : 0
+    let state = traced ? event.getIntegerValueField(.eventSourceStateID) : 0
+    MainActor.assumeIsolated { input.saw(type, kind: kind, mark: mark, keyCode: keyCode, repeated: repeated, pid: pid, state: state) }
   }
   return Unmanaged.passUnretained(event)
 }
@@ -33,6 +41,16 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   /// Every kind of input, for the idle time of the devices.
   private static let anyInput = CGEventType(rawValue: ~0)!
   private let source: CGEventSource?
+  /// The trace of the hands (`CLAWDTIME_HANDS_TRACE`). Nil, and so no cost, when it is off.
+  let trace = HandsTrace.shared
+  nonisolated static let tracing = HandsTrace.shared != nil
+  /// The command that runs now, for the lines of the trace.
+  var traceCommand: (kind: String, seq: Int)?
+  /// Writes that `check` refused at `site`, and gives `error`.
+  func refused<T>(_ error: HandError, _ check: HandsCheck, at site: StaticString) -> Result<T, HandError> {
+    trace?.refusal(check, site: site, command: traceCommand?.kind, seq: traceCommand?.seq, at: now)
+    return .failure(error)
+  }
   /// Stop was pressed: nothing more is sent, and a held button is let go.
   var halted = false
   /// Rechecked between event-loop waits; never suppresses a necessary button/key release.
@@ -45,8 +63,12 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   var ownWindowAt: ((CGPoint) -> Bool)?
   /// Read the same way right before each key and each piece of typed text. True: the keys would go to ClawdTime.
   var ownKeyboard: (() -> Bool)?
+  /// Read the same way right before each key and each piece of typed text. True: macOS guards the keyboard, whoever
+  /// holds the guard, so no key goes. With no reader, Secure Event Input itself is read.
+  var keysGuarded: (() -> Bool)?
   private func ownPointer(_ place: CGPoint) -> Bool { ownWindowAt?(place) ?? false }
   private var keyboardIsOwn: Bool { ownKeyboard?() ?? false }
+  private var keysHeld: Bool { keysGuarded?() ?? secureInput }
   private var interrupted: Bool { halted || personActed || mayContinue?() == false }
   private func allowed() async -> Bool {
     guard !interrupted else { return false }
@@ -54,8 +76,9 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     return permitted && !interrupted
   }
   /// The person moved the mouse or pressed a key since the command began, or, for a command that sends input,
-  /// since the start of the look that it rests on. `HandsOwnerWatch` holds the rule.
-  var personActed: Bool { owner.acted }
+  /// during the run: a check look does not forgive it. `HandsOwnerWatch` holds the rule. While macOS guards the
+  /// keyboard the tap sees no key, so each read asks the HID system for the last key first (`readUnseenKeys`).
+  var personActed: Bool { readUnseenKeys(); return owner.acted }
   private var owner = HandsOwnerWatch()
   private var now: Double { ProcessInfo.processInfo.systemUptime }
   /// Any meaningful input already submitted may have affected the UI.
@@ -65,6 +88,8 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   private var tap: CFMachPort?
   private var tapSource: CFRunLoopSource?
   private var escapeDown: Date?
+  /// Reads Escape in the HID system while the tap listens and macOS guards the keyboard (`EscapeHoldWatch`).
+  private var escapePoll: Task<Void, Never>?
   private var watchTried: Date?
   /// Where a drag holds the button down now.
   private var held: CGPoint?
@@ -78,13 +103,100 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
 
   /// Where the pointer is, in screen points from the top left of the main display.
   var pointer: CGPoint { CGEvent(source: nil)?.location ?? .zero }
-  /// A password field has the keyboard: macOS guards it, and the hands stay out.
+  /// An app guards the keyboard (Secure Event Input), as it does for a password field. `keyboardGuard` tells where the keys go.
   var secureInput: Bool { IsSecureEventInputEnabled() }
+  /// Who guards the keyboard now, and whether the keys go to it (`KeyboardGuard`). `holder` is the app that guards
+  /// it, nil when it cannot be told. The IORegistry, the apps and the focused element are read only while macOS
+  /// guards the keyboard.
+  func keyboardGuard() -> (state: KeyboardGuard, holder: NSRunningApplication?) {
+    guard secureInput else { focusRead = nil; return (.off, nil) }
+    let pid = Self.secureInputHolder()
+    let app = pid.flatMap { NSRunningApplication(processIdentifier: $0) }
+    let holder: KeyboardGuard.App?
+    if let app { holder = .init(pid: app.processIdentifier, bundleID: app.bundleIdentifier) }
+    else if pid == getpid() { holder = .init(pid: getpid(), bundleID: nil) }
+    else { holder = nil }
+    let front = NSWorkspace.shared.frontmostApplication.map { KeyboardGuard.App(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier) }
+    // The focus is read only when the holder is not ClawdTime and not the app in front: only then can it decide.
+    var focused = KeyboardGuard.Focus.unknown, focusedApp: KeyboardGuard.App?
+    if let holder, holder.pid != getpid(), let front, holder.pid != front.pid {
+      let focus = focusedProcesses()
+      func known(_ pid: pid_t?) -> KeyboardGuard.App? {
+        pid.map { .init(pid: $0, bundleID: NSRunningApplication(processIdentifier: $0)?.bundleIdentifier) }
+      }
+      focused = KeyboardGuard.Focus(axError: focus.element.error, app: known(focus.element.pid)); focusedApp = known(focus.app)
+    }
+    return (KeyboardGuard.state(secureInput: true, holder: holder, front: front, focused: focused, focusedApp: focusedApp,
+                                ownPID: getpid()), app)
+  }
+  /// The processes of the focused element and of the focused app (`HandsTree.focusPIDs`), read again at most every
+  /// `focusReadAge` seconds: the checks of a run read the guard many times a second, and an app that is slow to
+  /// answer would hold each of them.
+  private func focusedProcesses() -> (element: (error: Int32, pid: pid_t?), app: pid_t?) {
+    if let focusRead, now - focusRead.at < Self.focusReadAge { return focusRead.pids }
+    let pids = HandsTree.focusPIDs()
+    focusRead = (now, pids)
+    return pids
+  }
+  private var focusRead: (at: Double, pids: (element: (error: Int32, pid: pid_t?), app: pid_t?))?
+  private static let focusReadAge = 0.1
+  /// The process that guards the keyboard in this session: `kCGSSessionSecureInputPID` of the entry of this
+  /// session in `IOConsoleUsers` of the IORegistry root. Nil when it cannot be read.
+  private static func secureInputHolder() -> pid_t? {
+    let root = IORegistryGetRootEntry(kIOMainPortDefault)
+    guard root != IO_OBJECT_NULL else { return nil }
+    defer { IOObjectRelease(root) }
+    guard let users = IORegistryEntryCreateCFProperty(root, "IOConsoleUsers" as CFString, kCFAllocatorDefault, 0)?
+      .takeRetainedValue() as? [[String: Any]] else { return nil }
+    let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+    return KeyboardGuard.holderPID(consoleUsers: users, sessionID: session?["kCGSSessionIDKey"] as? Int, userID: Int(getuid()))
+  }
+  /// While macOS guards the keyboard the tap sees no key, Escape held for Stop among them. The HID system still tells
+  /// when a key of the keyboard last went down or a modifier changed: that key is the person's, with the rules of
+  /// `HandsOwnerWatch.sawKeys`. A key that the hands posted resets that time too, so it does not count in a moment
+  /// after it. The first check after the guard drops still reads, for the keys typed while the tap was blind.
+  func readUnseenKeys() {
+    guard tap != nil, owner.readsHiddenKeys(secureInput: secureInput) else { return }
+    owner.sawKeys(at: now, keyIdle: Self.keyIdle())
+  }
+  /// The seconds since a key of the keyboard last went down or a modifier changed, as the HID system tells them.
+  private static func keyIdle() -> Double? {
+    KeyboardGuard.keyIdle(keyDown: CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown),
+                          flagsChanged: CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .flagsChanged))
+  }
   /// A command begins at `time`. For a look, what the person did before it does not count. For a command that
-  /// sends input, what the person did since the start of the last look counts: the worker planned it from that look.
-  func beginCommand(at time: Double, input: Bool) { owner.begin(at: time, input: input); submittedInput = false }
-  /// The command that began at `time` gave a look of the screen.
-  func looked(began time: Double) { owner.looked(began: time) }
+  /// sends input, what the person did during the run counts. A key that the tap could not see is read first, so
+  /// that it counts too.
+  func beginCommand(at time: Double, input: Bool) {
+    readUnseenKeys()
+    owner.begin(at: time, input: input); submittedInput = false
+  }
+  /// The command that began at `began` gave a look of the screen, which read the screen at `captured`. Only the first
+  /// look after the run started or went on forgives the person's input, up to `captured`.
+  func looked(began: Double, captured: Double) { owner.looked(began: began, captured: captured) }
+  /// The hands read that the run waits for the person.
+  func paused() { owner.paused(at: now) }
+  /// The person sent words or a decision from the chat of this Mac.
+  func answeredHere() { owner.answeredHere(at: now) }
+  /// What the service says about the run changed (`HandsRunWatch`). A new run: what the tap saw before does not
+  /// count, and a tap that listens already listens from now. A new run, and a run that goes on after a pause that the
+  /// person answered in the chat of this Mac: the person's input up to now was the request or the answer. The next look
+  /// forgives the input up to the time when it read the screen.
+  func runChanged(_ change: HandsRunWatch.Change) {
+    switch change {
+    case .same: return
+    case .started:
+      owner.started(at: now, listening: tap != nil)
+      if tap != nil { trace?.run("started", at: now) }
+    case .resumed:
+      owner.resumed(at: now)
+      trace?.run("resumed", at: now)
+    case .resumedByTime:
+      // Nobody answered the pause: the person's input still counts until the next look.
+      owner.resumedByTime()
+      trace?.run("resumed_by_time", at: now)
+    }
+  }
 
   private func pause(_ seconds: Double) async {
     try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
@@ -96,6 +208,8 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     event.flags = flags
     event.setIntegerValueField(.eventSourceUserData, value: Self.mark)
     event.post(tap: .cghidEventTap)
+    // The event resets the idle time of the HID system as input of a device does (`HandsOwnerWatch.posted`).
+    owner.posted(at: now, key: [.keyDown, .keyUp, .flagsChanged].contains(event.type))
   }
   private func mouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton = .left, clicks: Int64 = 0) {
     let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button)
@@ -243,15 +357,15 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     }
     return .done
   }
-  /// The quick read before each piece of typed text: the keyboard went to ClawdTime, or macOS guards it as it does
-  /// for a password field.
-  private var keyboardTaken: Bool { keyboardIsOwn || secureInput }
+  /// The quick read before each piece of typed text: the keyboard went to ClawdTime, or macOS guards it, whoever
+  /// holds the guard (`KeyboardGuard.holdsBack(keys:)`).
+  private var keyboardTaken: Bool { keyboardIsOwn || keysHeld }
   /// One key with its modifiers. False when Stop came first.
   func key(_ combo: KeyCombo) async -> Bool {
     if interrupted { return false }
     guard await allowed(), keyIsPermitted(combo) else { return false }
-    // After the last check of the service: the keyboard is still outside ClawdTime.
-    if interrupted || keyboardIsOwn { return false }
+    // After the last check of the service: the keyboard is still outside ClawdTime, and macOS does not guard it.
+    if interrupted || keyboardIsOwn || keysHeld { return false }
     // The combo names a character. On a keyboard of another country that
     // character is on another key, so the key is found on the layout in use.
     let code = combo.character.flatMap(Self.keyCode(printing:)) ?? combo.keyCode
@@ -312,13 +426,17 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
       let up = CGEvent(keyboardEventSource: source, virtualKey: shortcut.code, keyDown: false) else { return .failure(.failed) }
     if let refusal = await allowed() { return .failure(refusal) }
     guard !halted, !Task.isCancelled else { return .failure(.stoppedByPerson) }
-    guard watching, !personActed else { return .failure(.refused) }
+    guard watching else { return refused(.refused, .notWatching, at: "desktop_shortcut") }
+    guard !personActed else { return refused(.refused, .personActed, at: "desktop_shortcut") }
     guard AXIsProcessTrusted() else { return .failure(.noAccessibility) }
     guard CGPreflightScreenCaptureAccess() else { return .failure(.noScreenRecording) }
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
-      session[kCGSessionOnConsoleKey as String] as? Bool == true, session["CGSSessionScreenIsLocked"] as? Bool != true else { return .failure(.refused) }
+      session[kCGSessionOnConsoleKey as String] as? Bool == true, session["CGSSessionScreenIsLocked"] as? Bool != true else {
+      return refused(.refused, .sessionClosed, at: "desktop_shortcut")
+    }
     guard DesktopShortcutConfiguration.isEnabled(shortcut, in: Self.enabledHotKeys()) else { return .failure(.desktopShortcutUnavailable) }
-    guard !keyboardIsOwn else { return .failure(.refused) }
+    guard !keyboardIsOwn else { return refused(.refused, .keyboardOwn, at: "desktop_shortcut") }
+    guard !keysHeld else { return refused(.refused, .keyboardHidden, at: "desktop_shortcut") }
     post(down, flags: CGEventFlags(rawValue: shortcut.flags))
     await pause(0.02)
     post(up, flags: CGEventFlags(rawValue: shortcut.flags))
@@ -333,12 +451,16 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
       let release = CGEvent(keyboardEventSource: source, virtualKey: 55, keyDown: false) else { return .failure(.failed) }
     if let refusal = await allowed() { return .failure(refusal) }
     guard !halted, !Task.isCancelled else { return .failure(.stoppedByPerson) }
-    guard watching, !personActed else { return .failure(.refused) }
+    guard watching else { return refused(.refused, .notWatching, at: "previous_app") }
+    guard !personActed else { return refused(.refused, .personActed, at: "previous_app") }
     guard AXIsProcessTrusted() else { return .failure(.noAccessibility) }
     guard CGPreflightScreenCaptureAccess() else { return .failure(.noScreenRecording) }
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
-      session[kCGSessionOnConsoleKey as String] as? Bool == true, session["CGSSessionScreenIsLocked"] as? Bool != true else { return .failure(.refused) }
-    guard !keyboardIsOwn else { return .failure(.refused) }
+      session[kCGSessionOnConsoleKey as String] as? Bool == true, session["CGSSessionScreenIsLocked"] as? Bool != true else {
+      return refused(.refused, .sessionClosed, at: "previous_app")
+    }
+    guard !keyboardIsOwn else { return refused(.refused, .keyboardOwn, at: "previous_app") }
+    guard !keysHeld else { return refused(.refused, .keyboardHidden, at: "previous_app") }
     post(down, flags: .maskCommand)
     // Once down was submitted, always release both keys, including on Stop.
     await pause(0.02)
@@ -386,6 +508,29 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     CGEvent.tapEnable(tap: made, enable: true)
     tap = made; tapSource = loop
     owner.listen(at: now)
+    trace?.tap(listening: true, at: now)
+    pollEscape()
+  }
+  /// While the tap listens, a run is active. While macOS also guards the keyboard, the tap sees no Escape, so the
+  /// state of the key in the HID system is read every `HandsGate.escapePoll` seconds. A hold of `HandsGate.escapeHold`
+  /// is Stop, as at the tap. The same poll reads when the person last pressed a key (`HandsOwnerWatch.poll`): between
+  /// two commands no other check may run. Only the HID state is read: nothing is posted.
+  private func pollEscape() {
+    escapePoll?.cancel()
+    escapePoll = Task { @MainActor [weak self] in
+      var hold = EscapeHoldWatch()
+      while !Task.isCancelled {
+        guard let input = self, input.tap != nil else { return }
+        let secure = input.secureInput
+        input.owner.poll(at: input.now, secureInput: secure, keyIdle: { Self.keyIdle() })
+        if secure {
+          if hold.poll(at: input.now, down: CGEventSource.keyState(.hidSystemState, key: KeyCombo.escapeKey)) { input.onEscapeHold?() }
+        } else {
+          hold.reset()
+        }
+        try? await Task.sleep(nanoseconds: UInt64(HandsGate.escapePoll * 1_000_000_000))
+      }
+    }
   }
   func unwatch() {
     guard let tap else { return }
@@ -393,25 +538,40 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     if let tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), tapSource, .commonModes) }
     CFMachPortInvalidate(tap)
     self.tap = nil; tapSource = nil; escapeDown = nil; watchTried = nil
+    escapePoll?.cancel(); escapePoll = nil
     // Nobody listens now: what the tap saw says nothing about later.
     owner.forget()
+    trace?.tap(listening: false, at: now)
   }
-  fileprivate func listenAgain() { if let tap { CGEvent.tapEnable(tap: tap, enable: true) } }
-  fileprivate func saw(_ type: CGEventType, mark: Int64, keyCode: Int64, repeated: Bool) {
+  fileprivate func listenAgain(timeout: Bool) {
+    trace?.tapDisabled(timeout: timeout, at: now)
+    if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+  }
+  /// `pid` and `state` are the process and the state id of the event's source. They are read only for the trace.
+  /// `kind`: a press, a move or a release (`HandsOwnerWatch.InputKind`). A release never counts.
+  fileprivate func saw(_ type: CGEventType, kind: HandsOwnerWatch.InputKind, mark: Int64, keyCode: Int64, repeated: Bool,
+                       pid: Int64, state: Int64) {
     // An event with the mark is the hands' own.
     guard mark != Self.mark else { return }
     // macOS also makes events with no mark, for example when a window of ClawdTime moves or an app comes to the
     // front. The HID system tells when a device last gave input: that is the time of the event for the watch. It is
     // read before the clock, so that real input never gets a time before the one when the device gave it.
     let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: Self.anyInput)
-    owner.saw(at: now, mark: mark, hidIdle: idle)
+    let time = now
+    let counted = owner.saw(at: time, mark: mark, hidIdle: idle, kind: kind)
+    if let trace {
+      // The type number and the source only: never the key, the character or the place.
+      trace.event(type: Int(type.rawValue), pid: pid, sourceState: state, hidIdle: idle,
+                  sessionIdle: CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Self.anyInput),
+                  person: counted, acted: owner.acted, sinceOwn: owner.ownPost.map { time - $0 }, at: time)
+    }
     guard keyCode == Int64(KeyCombo.escapeKey) else { return }
     if type == .keyUp { escapeDown = nil; return }
     guard type == .keyDown, !repeated else { return }
     let pressed = Date()
     escapeDown = pressed
     Task { [weak self] in
-      try? await Task.sleep(nanoseconds: 600_000_000)
+      try? await Task.sleep(nanoseconds: UInt64(HandsGate.escapeHold * 1_000_000_000))
       // Still the same press, and the key itself is still down: this is Stop.
       guard let self, self.escapeDown == pressed, CGEventSource.keyState(.hidSystemState, key: KeyCombo.escapeKey) else { return }
       self.escapeDown = nil

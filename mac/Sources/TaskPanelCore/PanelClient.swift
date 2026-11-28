@@ -158,8 +158,9 @@ public final class PanelClient {
   /// what runs changes. `held` is true when the service says that it held the read: the hands may
   /// then read again at once. A service that does not know the wait answers at once, as before.
   /// `shown` is true when the service says that a call shows the screen now. A service that does not
-  /// know it says nothing, and the answer is false.
-  public func handsNext(after seq: Int, wait: Double) async throws -> (next: HandsNext, held: Bool, shown: Bool) {
+  /// know it says nothing, and the answer is false. `resumedByTime` is true when the service says that the
+  /// run goes on by itself after a pause that nobody answered (`HandsPace.resumeHeader`).
+  public func handsNext(after seq: Int, wait: Double) async throws -> (next: HandsNext, held: Bool, shown: Bool, resumedByTime: Bool) {
     guard seq >= 0, wait.isFinite else { throw PanelFailure.configuration }
     let ms = Int(min(2000, max(0, (wait * 1000).rounded())))
     let (data, response) = try await exchange(path: "/desktop/hands/next?after=\(seq)&wait=\(ms)",
@@ -167,7 +168,8 @@ public final class PanelClient {
     let result = try JSONDecoder().decode(HandsNext.self, from: data)
     try result.validate()
     return (result, response.value(forHTTPHeaderField: HandsPace.heldHeader) != nil,
-            response.value(forHTTPHeaderField: HandsPace.screenShownHeader) == "call")
+            response.value(forHTTPHeaderField: HandsPace.screenShownHeader) == "call",
+            response.value(forHTTPHeaderField: HandsPace.resumeHeader) == HandsPace.resumeByTime)
   }
   /// Computer use: true when the worker that commands the panel's hands is the engine of this
   /// service. A service without that route, or without the worker, is not: the call throws or says false.
@@ -177,10 +179,14 @@ public final class PanelClient {
   /// Computer use: the result of one command. Exactly one POST: a failure is never
   /// sent again, and the worker reads a missing answer as an unknown outcome.
   /// `cost` goes in a header of its own: numbers only, and a service that does not know it reads the result as before.
-  public func handsResult(_ result: HandResult, cost: HandsCost? = nil) async throws {
+  /// `keyboard`: the value of `KeyboardGuard.header` when the hands held the command back for a guarded keyboard.
+  public func handsResult(_ result: HandResult, cost: HandsCost? = nil, keyboard: String? = nil) async throws {
     try result.validate()
     let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-    let headers = cost?.headerValue.map { [HandsCost.header: $0] } ?? [:]
+    var headers = cost?.headerValue.map { [HandsCost.header: $0] } ?? [:]
+    if let keyboard, keyboard.utf8.count <= 200, keyboard.unicodeScalars.allSatisfy({ $0.isASCII && $0.value > 32 && $0.value < 127 }) {
+      headers[KeyboardGuard.header] = keyboard
+    }
     _ = try await exchange(path: "/desktop/hands/result", body: try encoder.encode(result), headers: headers)
   }
   /// A transient outgoing-video hint; never a command, receipt or UI outcome.

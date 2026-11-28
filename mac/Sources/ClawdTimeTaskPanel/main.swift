@@ -364,6 +364,7 @@ import TaskPanelCore
   }
   private func decideExecution(_ id: String, approve: Bool) {
     guard let client, state.connected, executionControl.beginDecision(id) else { return }
+    hands.answeredHere()
     releaseNativeEditor()
     renderChat()
     Task {
@@ -439,6 +440,7 @@ import TaskPanelCore
   /// One typed message. The words show at once; the answer follows.
   private func sendChat(_ text: String) {
     guard let client, chatPending == nil else { return }
+    hands.answeredHere()
     releaseNativeEditor()
     chatPending = text; chatNotice = ""; renderChat()
     Task {

@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import jpeg from "jpeg-js";
 import { afterEach, describe, expect, it } from "vitest";
+import { transitionUnknownText } from "../connectors/computer/desktop.js";
 import { ComputerJournal } from "../connectors/computer/journal.js";
 import { BrowserInputUnknown } from "../connectors/computer/own-browser.js";
 import {
@@ -1101,6 +1102,181 @@ describe("a look that fails", () => {
   });
 });
 
+describe("an app guards the keyboard", () => {
+  // The hands held the input back because the app that gets the keys guards
+  // them (Secure Event Input). The panel says so in its keyboard header.
+  const guarded = (
+    hands: FakeHands,
+    keyboardGuard: {
+      kind: "front" | "own" | "unknown" | "leaked";
+      holder?: string;
+    },
+    kind: HandCommand["kind"] = "click",
+  ) => {
+    hands.answer = (command) =>
+      command.kind === kind
+        ? { ok: false, error: "refused", interrupted: true, keyboardGuard }
+        : undefined;
+  };
+  it("names the app and what to do, and does not say that the person used the Mac", async () => {
+    const { worker, hands, said } = setup([click, done]);
+    guarded(hands, { kind: "front", holder: "Example Browser" });
+    await worker.submit("r1", "Click it");
+    await worker.idle();
+    const text =
+      "Example Browser guards the keyboard for a password field. Click outside that field in Example Browser, then ask me again.";
+    expect(worker.snapshot()).toMatchObject({
+      state: "blocked",
+      message: text,
+    });
+    expect(said).toEqual([text]);
+    for (const line of said) {
+      expect(line).not.toMatch(/mouse|pressed a key|using the Mac|^Stopped/);
+    }
+    // Nothing more went out after the click that the hands held back.
+    expect(kinds(hands.commands)).toEqual(["observe", "look", "click"]);
+  });
+  it("holds open_app the same way, as on the Mac of the report", async () => {
+    const { worker, hands, said } = setup([
+      { kind: "open_app", name: "Calculator" },
+      done,
+    ]);
+    guarded(hands, { kind: "front", holder: "Example Browser" }, "open_app");
+    await worker.submit("r1", "Open Calculator");
+    await worker.idle();
+    expect(worker.snapshot().state).toBe("blocked");
+    expect(said.at(-1)).toBe(
+      "Example Browser guards the keyboard for a password field. Click outside that field in Example Browser, then ask me again.",
+    );
+  });
+  it("ends a transition that the hands held back before it began as blocked, not as an unknown result, so the next request runs", async () => {
+    const text =
+      "Example Browser guards the keyboard for a password field. Click outside that field in Example Browser, then ask me again.";
+    // A desktop switch needs a look with the number of the desktop.
+    const screen = observation([element(1, { title: "Save" })], {
+      surfaceEpoch: 1,
+    });
+    const cases: {
+      kind: HandCommand["kind"];
+      script: Script;
+      start: (worker: ComputerWorker) => Promise<unknown>;
+    }[] = [
+      {
+        kind: "open_app",
+        script: [{ kind: "open_app", name: "Calculator" }, done, done],
+        start: (worker) => worker.submit("r1", "Open the Calculator app"),
+      },
+      {
+        kind: "open_app",
+        script: [done],
+        start: (worker) =>
+          worker.submitRead("r1", "Open the Calculator app", {
+            kind: "app",
+            name: "Calculator",
+          }),
+      },
+      {
+        kind: "open_url",
+        script: [{ kind: "open_url", url: "https://shop.example" }, done, done],
+        start: (worker) => worker.submit("r1", "Open shop.example"),
+      },
+      {
+        kind: "quit_app",
+        script: [{ kind: "quit_app", name: "Calculator" }, done, done],
+        start: (worker) => worker.submit("r1", "Quit Calculator"),
+      },
+      {
+        kind: "switch_desktop",
+        script: [done],
+        start: (worker) =>
+          worker.submitRead("r1", "Switch one desktop left", {
+            kind: "desktop",
+            direction: "left",
+          }),
+      },
+      {
+        kind: "switch_previous_app",
+        script: [done],
+        start: (worker) =>
+          worker.submitRead("r1", "Go back to the previous app", {
+            kind: "previous_app",
+          }),
+      },
+    ];
+    for (const { kind, script, start } of cases) {
+      const { worker, hands, journal, said } = setup(script, {
+        screens: [screen],
+      });
+      // The panel checks the guard at the start of the command: nothing went
+      // out, and the result is a plain refusal with the keyboard header.
+      guarded(hands, { kind: "front", holder: "Example Browser" }, kind);
+      await start(worker);
+      await worker.idle();
+      expect(worker.snapshot(), kind).toMatchObject({
+        state: "blocked",
+        message: text,
+      });
+      expect(said.at(-1), kind).toBe(text);
+      expect(said.join("\n"), kind).not.toContain(transitionUnknownText);
+      expect(journal.unresolved(), kind).toBeNull();
+      expect(journal.get("r1")?.reason, kind).toBe("keyboard_guarded");
+      // The command went once, and was never sent again.
+      expect(
+        hands.commands.filter((sent) => sent.kind === kind),
+        kind,
+      ).toHaveLength(1);
+      // The next request is not held for an unknown result on the screen.
+      hands.answer = () => undefined;
+      const next = await worker.submit("r2", "What is in front?");
+      expect(next.message, kind).not.toMatch(/unknown result/);
+      await worker.idle();
+      expect(worker.snapshot().state, kind).toBe("completed");
+      worker.stop();
+    }
+  });
+  it("says macOS when the app cannot be told, and ClawdTime for its own field", async () => {
+    const unknown = setup([click, done]);
+    guarded(unknown.hands, { kind: "unknown" });
+    await unknown.worker.submit("r1", "Click it");
+    await unknown.worker.idle();
+    expect(unknown.said.at(-1)).toBe(
+      "macOS guards the keyboard for a password field. Click outside that field, then ask me again.",
+    );
+    const own = setup([click, done]);
+    guarded(own.hands, { kind: "own" });
+    await own.worker.submit("r1", "Click it");
+    await own.worker.idle();
+    expect(own.said.at(-1)).toBe(
+      "ClawdTime guards the keyboard for a password field. Click outside that field in ClawdTime, then ask me again.",
+    );
+  });
+  it("holds typed text in a leak and names the app that keeps the guard", async () => {
+    const { worker, hands, said } = setup([
+      { kind: "type", text: "hello", element: 1 },
+      done,
+    ]);
+    guarded(hands, { kind: "leaked", holder: "Example Vault" }, "type");
+    await worker.submit("r1", "Type hello");
+    await worker.idle();
+    expect(worker.snapshot().state).toBe("blocked");
+    expect(said.at(-1)).toBe(
+      "Example Vault guards the keyboard for a password field. Click outside that field in Example Vault, then ask me again.",
+    );
+    expect(kinds(hands.commands).at(-1)).toBe("type");
+  });
+  it("still pauses for the person when the hands say no guard", async () => {
+    const { worker, hands, waiting } = setup([click, done]);
+    hands.answer = (command) =>
+      command.kind === "click"
+        ? { ok: false, error: "refused", interrupted: true }
+        : undefined;
+    await worker.submit("r1", "Click it");
+    await waiting();
+    expect(worker.snapshot().message).toMatch(/^You are using the Mac/);
+    worker.stop();
+  });
+});
+
 describe("the person takes over", () => {
   const interrupted = (hands: FakeHands) => {
     hands.answer = (command) =>
@@ -1141,6 +1317,52 @@ describe("the person takes over", () => {
     await worker.idle();
     expect(hands.sent).toHaveLength(1);
     expect(worker.snapshot().state).toBe("canceled");
+  });
+  // As in the safety suite on a Mac: a click went out, and then the person
+  // took the mouse. The look just before the next click came after that, and
+  // the hands keep the person's input over it: they refuse that click before
+  // any event (`person_acted`). The worker pauses and asks, and goes on with
+  // a new look only after the person answers.
+  it("pauses and asks when the hands refuse a click after the check look for the person's input", async () => {
+    const { worker, hands, waiting, said, journal } = setup([
+      click,
+      click,
+      click,
+      done,
+    ]);
+    let clicks = 0;
+    hands.answer = (command) =>
+      command.kind === "click" && ++clicks === 2
+        ? { ok: false, error: "refused", interrupted: true }
+        : undefined;
+    await worker.submit("r1", "Click Save three times");
+    await waiting();
+    expect(kinds(hands.commands)).toEqual([
+      "observe",
+      "look",
+      "click",
+      "observe",
+      "look",
+      "click",
+    ]);
+    expect(said).toEqual([held('click "Save"')]);
+    expect(worker.snapshot().message).toBe(held('click "Save"'));
+    expect(journal.get("r1")!.steps.map((step) => step.outcome)).toEqual([
+      expect.not.stringMatching(/^not_sent/),
+      "not_sent_person",
+    ]);
+    // Nothing more goes to the Mac while the worker waits for the person.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(hands.commands).toHaveLength(6);
+    expect((await worker.answer("continue")).message).toBe("Continuing.");
+    await worker.idle();
+    expect(worker.snapshot().state).toBe("completed");
+    // After the answer: a new full look first, then the check look and the click.
+    expect(kinds(hands.commands).slice(6, 9)).toEqual([
+      "observe",
+      "look",
+      "click",
+    ]);
   });
   it("does not send an action when the look just before it was interrupted", async () => {
     const { worker, hands, waiting } = setup([click, done]);

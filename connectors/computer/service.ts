@@ -80,8 +80,14 @@ export interface ComputerPort {
   /**
    * `POST /desktop/hands/result`. False when no command waits for that result.
    * `cost` is the panel's cost header, for the timing of the step.
+   * `keyboard` is its keyboard header, for a refusal of a guarded keyboard.
    */
-  result(raw: unknown, cost?: string | null): boolean;
+  result(raw: unknown, cost?: string | null, keyboard?: string | null): boolean;
+  /**
+   * True while the run goes on by itself after a pause that nobody answered
+   * (`handsResumeHeader`). Absent where no worker runs.
+   */
+  resumedByTime?(): boolean;
   /** `GET /desktop/computer`. */
   status(): ComputerStatus;
   present(raw: unknown): boolean;
@@ -159,12 +165,13 @@ export function computerPort(
       });
       return next(after);
     },
-    result: (raw, cost) => {
+    result: (raw, cost, keyboard) => {
       const parsed = handResultSchema.parse(raw);
-      const accepted = hands.result(parsed, cost);
+      const accepted = hands.result(parsed, cost, keyboard);
       if (accepted && (!parsed.ok || parsed.interrupted)) events.retire();
       return accepted;
     },
+    resumedByTime: () => worker.resumedByTime(),
     status: () => computerStatusSchema.parse(worker.status()),
     present: (raw) => events.accept(raw, hands.presentationCommand(), active()),
     presentation: () => {

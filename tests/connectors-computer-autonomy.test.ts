@@ -92,7 +92,7 @@ function worker(
  */
 async function running(
   options: Parameters<typeof worker>[1] = {},
-  extra: Action[] = [],
+  extra: ConstructorParameters<typeof ScriptedPlanner>[0] = [],
 ) {
   let release = () => {};
   const gate = new Promise<void>((open) => (release = open));
@@ -397,6 +397,52 @@ describe("autonomy: a pause ends by itself only with the owner's trust", () => {
     // No read of the status: the timer alone ends the pause now.
     await run.worker.idle();
     expect(run.worker.snapshot().state).toBe("completed");
+  });
+
+  it("marks a run that went on by itself, until the person ends a later pause", async () => {
+    let releaseSecond = () => {};
+    const second = new Promise<void>((open) => (releaseSecond = open));
+    const run = await running({ trust: true, resumeMs: 60_000 }, [
+      async () => {
+        await second;
+        return wait;
+      },
+    ]);
+    expect((await run.worker.submit("p0", "wait")).message).toMatch(
+      /^Paused\./,
+    );
+    await until(() => run.worker.snapshot().waiting === "takeover");
+    run.release();
+    expect(run.worker.resumedByTime()).toBe(false);
+    run.clock.now += 60_000;
+    expect(run.worker.status().state).toBe("running");
+    // Nobody answered: the hands must not read this as the person's answer.
+    expect(run.worker.resumedByTime()).toBe(true);
+    await until(() => run.planner.inputs.length === 3);
+    expect(run.worker.resumedByTime()).toBe(true);
+    // A second pause, and this time the person answers it.
+    expect((await run.worker.submit("p1", "wait")).message).toMatch(
+      /^Paused\./,
+    );
+    await until(() => run.worker.snapshot().waiting === "takeover");
+    releaseSecond();
+    expect(run.worker.resumedByTime()).toBe(false);
+    await run.worker.submit("g1", "continue");
+    expect(run.worker.status().state).toBe("running");
+    expect(run.worker.resumedByTime()).toBe(false);
+    await run.worker.idle();
+    expect(run.worker.snapshot().state).toBe("completed");
+    expect(run.worker.resumedByTime()).toBe(false);
+  });
+
+  it("never marks a run that the person resumed with no trust", async () => {
+    const run = await pausedTask({ resumeMs: 60_000 });
+    run.clock.now += 60_000;
+    expect(run.worker.status().state).toBe("waiting_for_person");
+    await run.worker.submit("g1", "ok");
+    expect(run.worker.status().state).toBe("running");
+    expect(run.worker.resumedByTime()).toBe(false);
+    await run.worker.idle();
   });
 
   it("goes on by itself after a takeover too, with trust", async () => {

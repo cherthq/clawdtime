@@ -308,6 +308,19 @@ final class PanelTransportTests: XCTestCase {
     do { _ = try await client.handsNext(after: 7, wait: .nan); XCTFail("A wait that is not a number was accepted") } catch {}
     XCTAssertEqual(server.requests().count, 4)
   }
+  func testAResultHeldForAGuardedKeyboardSaysSoInItsOwnHeader() async throws {
+    let server = try FixtureHTTP { _, _ in (200, ["Content-Type": "application/json"], Data("{\"ok\":true}".utf8)) }
+    try await server.start(); defer { server.close() }
+    let client = PanelClient(configuration: config(server.port)); defer { client.close() }
+    try await client.handsResult(.failure(5, .refused, interrupted: true), keyboard: "guard=front;holder=Example%20Browser")
+    let posted = server.requests()[0]
+    XCTAssertTrue(posted.hasPrefix("POST /desktop/hands/result "))
+    XCTAssertTrue(posted.lowercased().contains("x-clawdtime-hands-keyboard: guard=front;holder=example%20browser\r\n"))
+    // The body is the same as with no header: {"error":"refused","interrupted":true,"ok":false,"seq":5}.
+    XCTAssertTrue(posted.contains("Content-Length: 57\r\n"))
+    try await client.handsResult(.failure(6, .refused, interrupted: true))
+    XCTAssertFalse(server.requests()[1].lowercased().contains("x-clawdtime-hands-keyboard"))
+  }
   func testTheServiceSaysInAHeaderWhenACallShowsTheScreen() async throws {
     let next = #"{"version":1,"command":null,"run":{"active":true,"goal":"Save the note","step":3,"state":"running"}}"#
     let server = try FixtureHTTP { request, _ in
@@ -330,6 +343,29 @@ final class PanelTransportTests: XCTestCase {
     let none = try await client.handsNext(after: 9, wait: HandsPace.hold)
     XCTAssertFalse(none.shown); XCTAssertTrue(none.held)
     XCTAssertEqual(HandsPace.screenShownHeader, "X-ClawdTime-Screen-Shown")
+  }
+  func testTheServiceSaysInAHeaderWhenTheRunWentOnByItself() async throws {
+    let next = #"{"version":1,"command":null,"run":{"active":true,"goal":"Save the note","step":3,"state":"running"}}"#
+    let server = try FixtureHTTP { request, _ in
+      let json = ["Content-Type": "application/json", "X-ClawdTime-Hands-Wait": "1000"]
+      if request.hasPrefix("GET /desktop/hands/next?after=7&wait=1000 ") {
+        return (200, json.merging(["X-ClawdTime-Hands-Resume": "time"]) { $1 }, Data(next.utf8))
+      }
+      // Any other word in the header, and no header, say that the person answered.
+      if request.hasPrefix("GET /desktop/hands/next?after=8&wait=1000 ") {
+        return (200, json.merging(["X-ClawdTime-Hands-Resume": "person"]) { $1 }, Data(next.utf8))
+      }
+      return (200, json, Data(next.utf8))
+    }
+    try await server.start(); defer { server.close() }
+    let client = PanelClient(configuration: config(server.port)); defer { client.close() }
+    let byTime = try await client.handsNext(after: 7, wait: HandsPace.hold)
+    XCTAssertTrue(byTime.resumedByTime)
+    let other = try await client.handsNext(after: 8, wait: HandsPace.hold)
+    XCTAssertFalse(other.resumedByTime)
+    let none = try await client.handsNext(after: 9, wait: HandsPace.hold)
+    XCTAssertFalse(none.resumedByTime)
+    XCTAssertEqual(HandsPace.resumeHeader, "X-ClawdTime-Hands-Resume")
   }
   func testAHandsResultIsPostedOnceAndNeverReplayedOrRedirected() async throws {
     for status in [503, 302, 404] {

@@ -58,6 +58,8 @@ struct HandsDisplay {
     let app = appOverride ?? frontApp
     let pid = accessibility ? app?.processIdentifier : nil
     let bounds = CGRect(x: 0, y: 0, width: map.width, height: map.height)
+    // The picture and the walk of the tree begin now: what the look shows is the screen from this time on.
+    let readBegan = ProcessInfo.processInfo.systemUptime
     // A look that reads elements again walks no tree, and its elements are those it read again.
     let targets = reread, walks = elements && targets.isEmpty
     async let taken: Picture? = image ? capture(display, keepImage: walks) : nil
@@ -114,8 +116,15 @@ struct HandsDisplay {
       app: .init(name: ElementCleaner.line(appName, limit: 120), bundleId: ElementCleaner.line(app?.bundleIdentifier ?? "", limit: 200),
                  window: ElementCleaner.line(window)),
       elements: found, image: picture?.base64, imageWidth: picture?.width, imageHeight: picture?.height)
+    reads.append((seen.at, readBegan))
+    if reads.count > 8 { reads.removeFirst(reads.count - 8) }
     return .success(seen)
   }
+  /// When the last looks began to read the screen (system uptime), by the time of their observation.
+  private var reads: [(at: Double, began: Double)] = []
+  /// When the look that gave `seen` began to read the screen: its picture and its walk of the tree start then. Nil
+  /// when no recent look of this observer gave it.
+  func readBegan(of seen: Observation) -> Double? { reads.first(where: { $0.at == seen.at })?.began }
 
   /// A closer look: a picture of one part of the main display, `width` by `height` pixels, with ClawdTime's own
   /// windows left out. The observation names the app in front and has no elements: they are those of the last look.
@@ -327,6 +336,25 @@ enum HandsTree {
     else { frame = nil }
     let secure = text(values[2]).map { ElementCleaner.isSecure(role: $0, subrole: text(values[3])) }
     return (frame, secure)
+  }
+
+  /// Where the keys go, system wide. `element`: the raw `AXError` of the read of the element that has the keyboard,
+  /// and its process, nil when the read gave none (`KeyboardGuard.Focus`). It can be a panel that does not come to
+  /// the front, or a password prompt of the system. `app`: the process of the app that has the keyboard focus, nil
+  /// when the tree does not say. A terminal, a game or a view of its own shows no focused element, and the focused app
+  /// then tells where the keys go.
+  static func focusPIDs() -> (element: (error: Int32, pid: pid_t?), app: pid_t?) {
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, 0.3)
+    func read(_ attribute: String) -> (error: Int32, pid: pid_t?) {
+      var value: CFTypeRef?
+      let error = AXUIElementCopyAttributeValue(system, attribute as CFString, &value)
+      guard error == .success, let node = element(value) else { return (error.rawValue, nil) }
+      var pid: pid_t = 0
+      guard AXUIElementGetPid(node, &pid) == .success, pid > 0 else { return (error.rawValue, nil) }
+      return (error.rawValue, pid)
+    }
+    return (read(kAXFocusedUIElementAttribute), read(kAXFocusedApplicationAttribute).pid)
   }
 
   /// Whether the element that has the keyboard is a password field. Nil when the tree does not say.

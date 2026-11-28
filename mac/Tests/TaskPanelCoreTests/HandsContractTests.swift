@@ -372,9 +372,12 @@ final class HandsContractTests: XCTestCase {
     XCTAssertFalse(HandsGate.interrupted(watching: true, personActed: false, keyboardHidden: false))
     // Without the tap nobody listened, so nothing is said about the person.
     XCTAssertFalse(HandsGate.interrupted(watching: false, personActed: true, keyboardHidden: true))
-    // The bar says why, in words of every day.
-    XCTAssertTrue(HandsGate.keyboardHiddenDetail.contains("keyboard"))
-    XCTAssertLessThanOrEqual(HandsGate.keyboardHiddenDetail.count, 120)
+    // The bar says why, in words of every day, and names the app that guards the keyboard (`KeyboardGuardTests`).
+    for state in KeyboardGuard.allCases {
+      let detail = KeyboardGuard.detail(state, holderName: String(repeating: "N", count: 80))
+      XCTAssertTrue(detail.contains("keyboard"))
+      XCTAssertLessThanOrEqual(detail.count, 200)
+    }
   }
 
   func testACloserLookShowsOnlyThePartOfTheDisplayThatIsThere() {
