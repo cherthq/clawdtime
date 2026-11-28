@@ -394,15 +394,18 @@ import TaskPanelCore
     guardCounts = HandsGate.guardCounts(command, begun: true)
     presentation.begin(seq)
     let outcome = await act(command, sequence: seq, label: pending.label, accessibility: accessibility)
+    // A look of the whole screen. The first one after the run started or went on after a pause for the person
+    // forgives the person's input up to its end, so it is read before what the result says of the person. A closer
+    // picture shows one part only, so it is no such look.
+    if case .success(let seen) = outcome, seen != nil, !command.isZoom {
+      input.looked(began: began, ended: ProcessInfo.processInfo.systemUptime)
+    }
     // Without the tap nobody listened, so nothing is said about the person.
     let interrupted = HandsGate.interrupted(watching: input.watching, personActed: input.personActed, keyboardHidden: keyboardHeld)
     if interrupted { presentation.reset() }
     if keyboardHeld, input.watching { heldDetail = KeyboardGuard.detail(heldGuard?.state ?? .unknown, holderName: heldGuard?.name); showBar() }
     switch outcome {
     case .success(let seen):
-      // A look of the whole screen. The first one after the run started or went on after a pause for the person
-      // forgives the person's input before it. A closer picture shows one part only, so it is no such look.
-      if seen != nil, !command.isZoom { input.looked(began: began) }
       let result = HandResult.done(seq, observation: seen, interrupted: interrupted, resolvedBundleId: resolvedApp)
       // Contract failure cannot erase an already-submitted external effect.
       guard (try? result.validate()) != nil else {

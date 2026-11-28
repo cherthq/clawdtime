@@ -179,7 +179,9 @@ final class OwnerInputTests: XCTestCase {
     XCTAssertTrue(watch.saw(at: 10.2))
   }
 
-  func testInputDuringTheFirstLookAfterTheResumeStillCounts() {
+  /// The Return key-up of the request, or a hand back on the trackpad after the answer, often comes during the first
+  /// look. That look forgives the person's input up to its end, so it does not make the worker pause and ask.
+  func testInputDuringTheFirstLookAfterTheResumeIsForgivenAtItsEnd() {
     var watch = HandsOwnerWatch()
     watch.listen(at: 0)
     watch.begin(at: 1, input: false)
@@ -187,11 +189,26 @@ final class OwnerInputTests: XCTestCase {
     watch.saw(at: 2)
     watch.resumed(at: 4)
     watch.begin(at: 5, input: false)
-    watch.saw(at: 5.2)
-    XCTAssertTrue(watch.acted, "the look was interrupted")
-    watch.looked(began: 5)
+    XCTAssertTrue(watch.saw(at: 5.2), "a hand back on the trackpad during the look")
+    watch.looked(began: 5, ended: 5.5)
+    XCTAssertFalse(watch.acted, "the look says nothing of the person")
     watch.begin(at: 6, input: true)
+    XCTAssertFalse(watch.acted)
+    // Input after the end of that look counts, and the next look forgives nothing.
+    XCTAssertTrue(watch.saw(at: 6.1))
+    watch.begin(at: 7, input: false)
+    watch.looked(began: 7, ended: 7.4)
+    watch.begin(at: 8, input: true)
     XCTAssertTrue(watch.acted)
+    // A new run: the key-up of Return in the chat comes during the first look.
+    var start = HandsOwnerWatch()
+    start.started(at: 10, listening: true)
+    start.begin(at: 10.01, input: false)
+    XCTAssertTrue(start.saw(at: 10.08, mark: 0, hidIdle: 0))
+    start.looked(began: 10.01, ended: 10.4)
+    XCTAssertFalse(start.acted)
+    start.begin(at: 11, input: true)
+    XCTAssertFalse(start.acted, "the first input of the run")
   }
 
   func testTheEventsOfTheHandsNeverHoldARunInWhichNoLookForgives() {

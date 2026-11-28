@@ -86,7 +86,9 @@ public enum HandsGate {
 /// read of the run state that shows a new run (`started`) or a run that goes on after a pause for the person
 /// (`resumed`): the person's input up to that read was the request or the answer, for example the yes for an action
 /// that the worker then sends with no look. Second, the first look of the whole screen after that read: it shows what
-/// the person did before it. Input after the read and before that look still holds an input. Only the run state from
+/// the person did before it, and it forgives the input during it too, up to its end: the key-up of Return of the
+/// request, or a hand back on the trackpad after the answer. Input after the read and before that look still holds an
+/// input, and input after the end of that look counts. Only the run state from
 /// the service tells a resume (`HandsRunWatch`), never a time. A command that sends nothing (a look, a wait, a closer
 /// picture) says only what happened during it.
 ///
@@ -173,18 +175,23 @@ public struct HandsOwnerWatch: Equatable, Sendable {
     commandInput = input
     acted = input && lastInput != nil
   }
-  /// The command that began at `time` gave a look of the whole screen. Only the first look after the run started
-  /// or went on forgives the person's input before it. Input during that look still counts.
-  public mutating func looked(began time: Double) {
-    guard starting, time.isFinite else { return }
+  /// The command that began at `began` and ended at `ended` gave a look of the whole screen. Only the first look after
+  /// the run started or went on forgives: the person's input up to its end. The look then says nothing of the person,
+  /// and the worker does not pause for that input. With no `ended`, the look took no time.
+  public mutating func looked(began: Double, ended: Double? = nil) {
+    guard starting, began.isFinite else { return }
     starting = false
-    from = max(from ?? time, time)
-    if let lastInput, lastInput < time - Self.slack { self.lastInput = nil }
+    from = max(from ?? began, began)
+    forgive(upTo: max(began, ended.flatMap { $0.isFinite ? $0 : nil } ?? began))
   }
   /// The hands read at `time` that the run waited for the person and goes on now (`HandsRunWatch`). The person's input
   /// up to then was the answer: it no longer counts. Input after it counts until the next look of the screen.
   public mutating func resumed(at time: Double) {
     starting = true
+    forgive(upTo: time)
+  }
+  /// The person's input up to `time` no longer counts.
+  private mutating func forgive(upTo time: Double) {
     guard time.isFinite else { return }
     forgiven = max(forgiven ?? time, time)
     if let lastInput, lastInput <= time { self.lastInput = nil; acted = false }
