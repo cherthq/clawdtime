@@ -47,10 +47,35 @@ public struct DesktopObservationLease<Surface: Equatable> {
     if let surface, surface != value { invalidate() }
     surface = value; observedAt = at
   }
-  public func permits(_ value: Surface?, at: TimeInterval) -> Bool {
-    guard let value, let surface, let observedAt, at.isFinite else { return false }
-    return value == surface && at >= observedAt && at - observedAt <= 2
+  /// The most seconds between a look and the input that rests on it.
+  public static var maxAge: TimeInterval { 2 }
+  public func permits(_ value: Surface?, at: TimeInterval) -> Bool { refusal(value, at: at) == nil }
+  /// Why `permits` is false for `value` at `at`, or nil when it permits. The panel writes it in its log, so that a
+  /// `stale_observation` says which part of the check held the input back.
+  public func refusal(_ value: Surface?, at: TimeInterval) -> DesktopLeaseRefusal? {
+    guard let value else { return .noSurface }
+    guard let surface else { return .noLook }
+    guard let observedAt else { return .consumed }
+    guard value == surface else { return .changed }
+    guard at.isFinite, at >= observedAt, at - observedAt <= Self.maxAge else { return .expired }
+    return nil
   }
+  /// Seconds since the look that the lease holds, or nil with no look or after an input used it.
+  public func age(at: TimeInterval) -> TimeInterval? { surface == nil ? nil : observedAt.map { at - $0 } }
+}
+
+/// The part of `DesktopObservationLease.permits` that refused an input. Each one gives `stale_observation`.
+public enum DesktopLeaseRefusal: String, Equatable, Sendable, CaseIterable {
+  /// The read just before the input found no surface: no window that the hands can act on.
+  case noSurface = "no_surface"
+  /// The lease holds no look. The last look found no surface, or a change retired the look after it.
+  case noLook = "no_look"
+  /// An input already went out on the look.
+  case consumed = "look_consumed"
+  /// The read just before the input found another surface than the look.
+  case changed = "look_changed"
+  /// The look is older than `maxAge` seconds, or the clock does not go forward from it.
+  case expired = "look_expired"
 }
 
 /// Narrow native lifecycle hook. Zoom owns the presentation-event contract and

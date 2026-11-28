@@ -171,6 +171,15 @@ public enum DesktopWindowVisibility {
       return !display.intersection(frame).isEmpty
     }
   }
+  /// A menu of another process is open on `display`: the window list has a window at the level of menus whose owner is
+  /// neither the app `pid` nor ClawdTime (`own`), or names no owner. It is a fact for the panel's check of the desktop
+  /// only. It gives no surface: with it, `--check-desktop` tells a menu of the app from a menu of another process.
+  public static func otherMenuShown(_ rows: [ListedWindow], pid: Int, own: Int, display: CGRect) -> Bool {
+    rows.contains { row in
+      guard row.owner != pid, row.owner != own, row.layer == menuLevel, let frame = row.frame else { return false }
+      return !display.intersection(frame).isEmpty
+    }
+  }
   /// An open menu has the keyboard: letters pick its items and Return chooses one. An input rests on a look with a
   /// menu of the app open or with none, and goes on only while that holds. A menu that opened since, for example after
   /// a Tab or a Space in typed text, or one that closed, sends the next key or click elsewhere than the look said.

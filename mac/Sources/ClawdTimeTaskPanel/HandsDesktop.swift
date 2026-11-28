@@ -7,6 +7,13 @@ import TaskPanelCore
 /// No Space IDs, private CGS calls, Dock preference mutation or shortcut cycling.
 @MainActor final class HandsDesktop {
   private static let transitionLog = Logger(subsystem: "com.clawdtime.task-panel", category: "desktop-transition")
+  /// One line for each look and each input that `stale_observation` held back, and for each look that found no
+  /// surface: which check refused, and what the read of the window said. Only fixed words of this code and numbers:
+  /// no app, window, title, place or text.
+  private static let inputLog = Logger(subsystem: "com.clawdtime.task-panel", category: "desktop-input")
+  private func note(_ line: String) { Self.inputLog.notice("\(line, privacy: .public)") }
+  /// The reason of the last look that found no surface. A row of such looks writes one line, not one for each look.
+  private var unleasedReason: String?
   @MainActor private final class SwitchTrace {
     var samples = DesktopSwitchSamples<NavigationSurface>()
     var dispatched = false
@@ -63,11 +70,28 @@ import TaskPanelCore
       static func == (lhs: Look, rhs: Look) -> Bool {
         lhs.surface == rhs.surface && lhs.covers == rhs.covers && lhs.menu == rhs.menu && lhs.field == rhs.field
       }
+      /// The first part in which two looks differ, as a fixed word for the log, or nil when they are equal. Nil for
+      /// two looks with no surface.
+      static func difference(_ lhs: Look?, _ rhs: Look?) -> String? {
+        guard let lhs, let rhs else { return lhs == nil && rhs == nil ? nil : lhs == nil ? "surface_found" : "surface_lost" }
+        if let part = Surface.difference(lhs.surface, rhs.surface) { return part }
+        if lhs.covers != rhs.covers { return "covers" }
+        if lhs.menu != rhs.menu { return "menu" }
+        return lhs.field != rhs.field ? "field" : nil
+      }
     }
     var look: Look { Look(surface: self, covers: covers, floating: floating, menu: menu, field: field) }
-    static func == (lhs: Self, rhs: Self) -> Bool {
-      lhs.pid == rhs.pid && CFEqual(lhs.window, rhs.window) && DesktopArrival.sameLiveTitle(lhs.title, rhs.title) && lhs.frame == rhs.frame
-        && lhs.windowID == rhs.windowID && lhs.displayID == rhs.displayID && lhs.map == rhs.map && lhs.ordinary == rhs.ordinary && lhs.fullScreen == rhs.fullScreen && lhs.fullScreenConfirmed == rhs.fullScreenConfirmed
+    static func == (lhs: Self, rhs: Self) -> Bool { difference(lhs, rhs) == nil }
+    /// The first part in which two surfaces differ, as a fixed word for the log, or nil when they are equal.
+    static func difference(_ lhs: Self, _ rhs: Self) -> String? {
+      if lhs.pid != rhs.pid { return "pid" }
+      if !CFEqual(lhs.window, rhs.window) { return "window" }
+      if !DesktopArrival.sameLiveTitle(lhs.title, rhs.title) { return "title" }
+      if lhs.frame != rhs.frame { return "frame" }
+      if lhs.windowID != rhs.windowID { return "window_number" }
+      if lhs.displayID != rhs.displayID || lhs.map != rhs.map { return "display" }
+      if lhs.ordinary != rhs.ordinary { return "ordinary" }
+      return lhs.fullScreen != rhs.fullScreen || lhs.fullScreenConfirmed != rhs.fullScreenConfirmed ? "full_screen" : nil
     }
   }
   /// Directional-only evidence. A composite is never recorded in the input lease.
@@ -185,7 +209,7 @@ import TaskPanelCore
     let surface = DesktopAX.visibleSurface(pid: pid, display: display, covers: false,
       diagnostic: { report.reason = $0 }, fact: { report.checks[$0] = $1 })
     // The hands' input has one rule more: small windows of the app may lie in front of its window.
-    let input = DesktopAX.visibleSurface(pid: pid, display: display, covers: true, diagnostic: { _ in },
+    let input = DesktopAX.visibleSurface(pid: pid, display: display, covers: true, diagnostic: { report.inputReason = $0 },
       fact: { name, value in if name.hasPrefix("ownWindows") || name.hasPrefix("input") { report.checks[name] = value } })
     report.checks["inputSurfaceReady"] = input != nil
     report.checks["frontAppUnchanged"] = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
@@ -320,12 +344,21 @@ import TaskPanelCore
   }
   private func readLook(observer: HandsObserver, image: Bool, elements: Bool, accessibility: Bool, pointer: CGPoint) async -> Result<Observation, HandError> {
     let beforeEpoch = epoch
-    let before = accessibility ? await surface() : nil
+    var beforeReason = "not_read", afterReason = "not_read"
+    let before = accessibility ? await surface(diagnostic: { beforeReason = $0 }) : nil
     let coverFrames = before?.covers.map(\.frame) ?? []
     let read = await observer.observe(image: image, elements: elements, accessibility: accessibility, pointer: pointer, coverFrames: coverFrames)
-    let after = accessibility ? await surface() : nil
-    guard beforeEpoch == epoch, before?.look == after?.look else { invalidate(); return .failure(.staleObservation) }
+    let after = accessibility ? await surface(diagnostic: { afterReason = $0 }) : nil
+    guard beforeEpoch == epoch, before?.look == after?.look else {
+      let why = beforeEpoch != epoch ? "epoch_moved" : Surface.Look.difference(before?.look, after?.look) ?? "none"
+      note("look_stale why=\(why) before=\(beforeReason) after=\(afterReason)")
+      invalidate(); return .failure(.staleObservation)
+    }
     guard case .success(let seen) = read else { invalidate(); return read }
+    // A look with no surface still gives its picture, but no input can rest on it: each click and key that the
+    // worker plans from it is held back as stale_observation.
+    if accessibility, after == nil, unleasedReason != afterReason { note("look_without_surface read=\(afterReason)") }
+    unleasedReason = accessibility && after == nil ? afterReason : nil
     if let after {
       // Another window retires the way back to the desktop before, as it always did. The same window with
       // another list in front of it is a new look, and the way back stays.
@@ -354,13 +387,24 @@ import TaskPanelCore
   /// main display.
   func beginInput(steady: Bool = false, places: [CGPoint] = [], allowCover: Bool = false) async -> Bool {
     let expected = epoch
-    let current = await surface()
-    guard expected == epoch, lease.permits(current?.look, at: now) else { invalidate(); return false }
+    var reason = "not_read"
+    let current = await surface(diagnostic: { reason = $0 })
+    let at = now
+    func refuse(_ why: String) -> Bool {
+      let age = lease.age(at: at).map { String(format: " age=%.2f", $0) } ?? ""
+      note("input_refused why=\(why) read=\(reason) steady=\(steady) places=\(places.count)\(age)")
+      invalidate(); return false
+    }
+    guard expected == epoch else { return refuse("epoch_moved") }
+    if let refusal = lease.refusal(current?.look, at: at) {
+      let part = refusal == .changed ? Surface.Look.difference(lease.held, current?.look).map { " part=\($0)" } ?? "" : ""
+      return refuse(refusal.rawValue + part)
+    }
     // A window of another app above the ordinary ones that came up at a place after the look, such as a
     // notification banner, would take the click.
     let observedFloating = lease.held?.floating ?? []
     if steady, let current, places.contains(where: { OwnWindows.floatingCover(at: $0, observed: observedFloating, current: current.floating) }) {
-      invalidate(); return false
+      return refuse("floating_cover")
     }
     inputSurface = current; inputEpoch = epoch
     inputFront = steady ? current.map { ($0.covers, $0.unseen) } : nil
@@ -385,26 +429,35 @@ import TaskPanelCore
   var inputGenerationCurrent: Bool { inputSurface != nil && inputEpoch == epoch }
   func inputStillCurrent(steady: Bool = true) async -> Bool {
     guard inputGenerationCurrent, let expected = inputSurface else { return false }
-    let current = await surface()
-    guard inputGenerationCurrent, let current, current == expected,
-      DesktopWindowVisibility.sameMenu(looked: expected.menu, now: current.menu),
-      DesktopWindowVisibility.sameField(looked: expected.field, now: current.field) else { invalidate(); return false }
+    var reason = "not_read"
+    let current = await surface(diagnostic: { reason = $0 })
+    func cut(_ why: String) -> Bool {
+      note("input_cut why=\(why) read=\(reason) steady=\(steady) places=\(inputPlaces.count)")
+      invalidate(); return false
+    }
+    guard inputGenerationCurrent else { return cut("epoch_moved") }
+    guard let current else { return cut("no_surface") }
+    if let part = Surface.difference(expected, current) { return cut("surface_changed part=\(part)") }
+    guard DesktopWindowVisibility.sameMenu(looked: expected.menu, now: current.menu) else { return cut("menu") }
+    guard DesktopWindowVisibility.sameField(looked: expected.field, now: current.field) else { return cut("field") }
     // Before the first event of a steady input the windows in front must be as they were, also the ones that
     // show nothing: one that starts to show could take the click. After it they may change, because the first
     // press of a double click can open a list. Even then no place of the command may lie under an unobserved
     // or changed cover.
-    if steady, let held = inputFront, held.covers != current.covers || held.unseen != current.unseen { invalidate(); return false }
+    if steady, let held = inputFront, held.covers != current.covers || held.unseen != current.unseen {
+      return cut(held.covers != current.covers ? "covers" : "unseen")
+    }
     // Before the first event, a window of another app above the ordinary ones that is new at a place takes the click.
     if steady, inputPlaces.contains(where: { OwnWindows.floatingCover(at: $0, observed: inputObservedFloating, current: current.floating) }) {
-      invalidate(); return false
+      return cut("floating_cover")
     }
     for place in inputPlaces {
       if inputAllowCover && DesktopFocusedWindow.hides(inputObservedCovers, place) {
         guard DesktopFocusedWindow.permitsObservedCover(place, observed: inputObservedCovers, current: current.covers) else {
-          invalidate(); return false
+          return cut("cover_changed")
         }
       } else if DesktopFocusedWindow.hides(current.covers, place) {
-        invalidate(); return false
+        return cut("cover_at_place")
       }
     }
     return true
@@ -1147,7 +1200,10 @@ import TaskPanelCore
       let menuShown = DesktopWindowVisibility.menuShown(listed, pid: Int(pid), display: CGDisplayBounds(display.id))
       let main = (focusedWindow == nil || role == "AXMenu") && input ? element(value(app, kAXMainWindowAttribute)) : nil
       let mainRole = main.flatMap { value($0, kAXRoleAttribute) as? String }
-      fact?("focusedMenu", role == "AXMenu"); fact?("menuShown", menuShown)
+      fact?("focusedMenu", role == "AXMenu"); fact?("menuShown", menuShown); fact?("focusedWindowPresent", focusedWindow != nil)
+      fact?("menuShownOther", DesktopWindowVisibility.otherMenuShown(listed, pid: Int(pid), own: Int(getpid()), display: CGDisplayBounds(display.id)))
+      // Read only when the app names no focused window or names a menu as it.
+      if (focusedWindow == nil || role == "AXMenu") && input { fact?("inputMainWindow", mainRole == "AXWindow") }
       // With no focused window and no menu, an inline field of the app may have the keyboard: the name of a file that
       // Finder edits. Its parent is the app, and it lies over the main window.
       var inlineField = false
