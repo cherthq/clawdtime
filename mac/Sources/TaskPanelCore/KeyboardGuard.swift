@@ -33,21 +33,48 @@ public enum KeyboardGuard: String, CaseIterable, Sendable {
     public init(pid: Int32, bundleID: String?) { self.pid = pid; self.bundleID = bundleID }
   }
 
+  /// What the read of the focused element, system wide, gave.
+  public enum Focus: Equatable, Sendable {
+    /// The element that has the keyboard is in this app.
+    case app(App)
+    /// macOS answered that no element has the keyboard: no value (`kAXErrorNoValue`), or no such attribute
+    /// (`kAXErrorAttributeUnsupported`). Many apps, such as a terminal or a game, show none.
+    case noElement
+    /// The read did not tell: a timeout, an app that did not answer, another error, or an element with no process.
+    case unknown
+    /// The values of `kAXErrorNoValue` and `kAXErrorAttributeUnsupported`.
+    public static let noValue: Int32 = -25212, attributeUnsupported: Int32 = -25205
+    /// The answer of the read: `axError` is the raw value of its `AXError` (0 is success), and `app` the app of the
+    /// element that it gave, nil when it gave none or its process cannot be told.
+    public init(axError: Int32, app: App?) {
+      if axError == 0, let app, app.pid > 0 { self = .app(app) }
+      else if axError == Self.noValue || axError == Self.attributeUnsupported { self = .noElement }
+      else { self = .unknown }
+    }
+  }
+
   /// `secureInput`: macOS guards the keyboard now. `holder`: the app that guards it, nil when it cannot be told.
-  /// `front`: the app in front. `focused`: the app of the element that has the keyboard, system wide. `focusedApp`:
-  /// the app that has the keyboard focus, system wide, also a panel that does not come to the front. Many apps, such
-  /// as a terminal or a game, show no focused element: the focused app then tells where the keys go. Each is nil when
-  /// it cannot be told. `ownPID`: the process of ClawdTime. A doubt counts as a guarded keyboard. A leak needs a known
-  /// holder that is not ClawdTime and not the app in front, and at least one known focus (`focused` or `focusedApp`).
-  /// The holder is not the app of a known focus.
-  public static func state(secureInput: Bool, holder: App?, front: App?, focused: App?, focusedApp: App? = nil,
+  /// `front`: the app in front. `focused`: what the read of the element that has the keyboard, system wide, gave.
+  /// `focusedApp`: the app that has the keyboard focus, system wide, also a panel that does not come to the front,
+  /// nil when it cannot be told. Many apps, such as a terminal or a game, show no focused element: when macOS answers
+  /// so (`Focus.noElement`), the focused app tells where the keys go. A read of the element that did not tell
+  /// (`Focus.unknown`, for example a timeout) leaves it unknown. `ownPID`: the process of ClawdTime. A doubt counts as a
+  /// guarded keyboard. A leak needs a known holder that is not ClawdTime and not the app in front, and at least one
+  /// known focus (the element, or the focused app). The holder is not the app of a known focus.
+  public static func state(secureInput: Bool, holder: App?, front: App?, focused: Focus, focusedApp: App? = nil,
                            ownPID: Int32) -> KeyboardGuard {
     guard secureInput else { return .off }
     guard let holder, holder.pid > 0 else { return .unknown }
     if holder.pid == ownPID { return .own }
     guard let front, front.pid > 0 else { return .unknown }
     if holds(holder, front) { return .front }
-    let focus = [focused, focusedApp].compactMap { $0 }.filter { $0.pid > 0 }
+    var focus: [App] = []
+    switch focused {
+    case .app(let app) where app.pid > 0: focus.append(app)
+    case .noElement: break
+    default: return .unknown
+    }
+    if let focusedApp, focusedApp.pid > 0 { focus.append(focusedApp) }
     guard !focus.isEmpty else { return .unknown }
     if focus.contains(where: { holds(holder, $0) }) { return .front }
     return .leaked

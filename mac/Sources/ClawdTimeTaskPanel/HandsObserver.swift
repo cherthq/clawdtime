@@ -329,20 +329,23 @@ enum HandsTree {
     return (frame, secure)
   }
 
-  /// Where the keys go, system wide. `element`: the process of the element that has the keyboard. It can be a panel
-  /// that does not come to the front, or a password prompt of the system. `app`: the process of the app that has the
-  /// keyboard focus. A terminal, a game or a view of its own shows no focused element, and the focused app still tells
-  /// where the keys go. Each is nil when the tree does not say.
-  static func focusPIDs() -> (element: pid_t?, app: pid_t?) {
+  /// Where the keys go, system wide. `element`: the raw `AXError` of the read of the element that has the keyboard,
+  /// and its process, nil when the read gave none (`KeyboardGuard.Focus`). It can be a panel that does not come to
+  /// the front, or a password prompt of the system. `app`: the process of the app that has the keyboard focus, nil
+  /// when the tree does not say. A terminal, a game or a view of its own shows no focused element, and the focused app
+  /// then tells where the keys go.
+  static func focusPIDs() -> (element: (error: Int32, pid: pid_t?), app: pid_t?) {
     let system = AXUIElementCreateSystemWide()
     AXUIElementSetMessagingTimeout(system, 0.3)
-    func pid(_ attribute: String) -> pid_t? {
-      guard let node = element(one(system, attribute)) else { return nil }
+    func read(_ attribute: String) -> (error: Int32, pid: pid_t?) {
+      var value: CFTypeRef?
+      let error = AXUIElementCopyAttributeValue(system, attribute as CFString, &value)
+      guard error == .success, let node = element(value) else { return (error.rawValue, nil) }
       var pid: pid_t = 0
-      guard AXUIElementGetPid(node, &pid) == .success, pid > 0 else { return nil }
-      return pid
+      guard AXUIElementGetPid(node, &pid) == .success, pid > 0 else { return (error.rawValue, nil) }
+      return (error.rawValue, pid)
     }
-    return (pid(kAXFocusedUIElementAttribute), pid(kAXFocusedApplicationAttribute))
+    return (read(kAXFocusedUIElementAttribute), read(kAXFocusedApplicationAttribute).pid)
   }
 
   /// Whether the element that has the keyboard is a password field. Nil when the tree does not say.

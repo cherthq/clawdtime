@@ -116,13 +116,13 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     else { holder = nil }
     let front = NSWorkspace.shared.frontmostApplication.map { KeyboardGuard.App(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier) }
     // The focus is read only when the holder is not ClawdTime and not the app in front: only then can it decide.
-    var focused: KeyboardGuard.App?, focusedApp: KeyboardGuard.App?
+    var focused = KeyboardGuard.Focus.unknown, focusedApp: KeyboardGuard.App?
     if let holder, holder.pid != getpid(), let front, holder.pid != front.pid {
       let focus = focusedProcesses()
       func known(_ pid: pid_t?) -> KeyboardGuard.App? {
         pid.map { .init(pid: $0, bundleID: NSRunningApplication(processIdentifier: $0)?.bundleIdentifier) }
       }
-      focused = known(focus.element); focusedApp = known(focus.app)
+      focused = KeyboardGuard.Focus(axError: focus.element.error, app: known(focus.element.pid)); focusedApp = known(focus.app)
     }
     return (KeyboardGuard.state(secureInput: true, holder: holder, front: front, focused: focused, focusedApp: focusedApp,
                                 ownPID: getpid()), app)
@@ -130,13 +130,13 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   /// The processes of the focused element and of the focused app (`HandsTree.focusPIDs`), read again at most every
   /// `focusReadAge` seconds: the checks of a run read the guard many times a second, and an app that is slow to
   /// answer would hold each of them.
-  private func focusedProcesses() -> (element: pid_t?, app: pid_t?) {
+  private func focusedProcesses() -> (element: (error: Int32, pid: pid_t?), app: pid_t?) {
     if let focusRead, now - focusRead.at < Self.focusReadAge { return focusRead.pids }
     let pids = HandsTree.focusPIDs()
     focusRead = (now, pids)
     return pids
   }
-  private var focusRead: (at: Double, pids: (element: pid_t?, app: pid_t?))?
+  private var focusRead: (at: Double, pids: (element: (error: Int32, pid: pid_t?), app: pid_t?))?
   private static let focusReadAge = 0.1
   /// The process that guards the keyboard in this session: `kCGSSessionSecureInputPID` of the entry of this
   /// session in `IOConsoleUsers` of the IORegistry root. Nil when it cannot be read.
