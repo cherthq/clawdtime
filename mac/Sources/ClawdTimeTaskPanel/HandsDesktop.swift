@@ -59,10 +59,10 @@ import TaskPanelCore
     /// over is this surface (`DesktopWindowVisibility.inlineField`). Like `menu`: part of what makes two looks equal, and
     /// an input goes on only while it holds (`DesktopWindowVisibility.sameField`).
     var field = false
-    /// What the window list held of this surface in the same read: its number, its place and every row in front of
-    /// it. A later read in which Accessibility fails for a moment stands for this surface only while the window list
-    /// gives this anchor again (`DesktopQuartzConfirmation`). No part of what makes two surfaces equal.
-    var anchor: DesktopQuartzAnchor?
+    /// What the window list held of this surface in the same read, and the title that Accessibility gave it. A later
+    /// read in which only Accessibility fails stands for this surface only while the window list gives the same anchor
+    /// (`DesktopQuartzConfirmation`). No part of what makes two surfaces equal.
+    var reference: DesktopQuartzReference?
     /// What one look holds on to: the window, the windows in front of it as they were, and whether a menu was open.
     /// `floating` are the windows above the ordinary ones that the look saw. A change of them elsewhere on the screen
     /// does not make another look; one that is new at the place of a click is a cover (`OwnWindows.floatingCover`).
@@ -243,23 +243,23 @@ import TaskPanelCore
   /// display. A front-app name alone, or an off-Space AX tree, is insufficient.
   /// For a transition that window must be the top one. For the hands' input, small
   /// windows of the same app may lie in front of it: `DesktopWindowVisibility.focusedWindow`.
-  /// `windows`: for the hands' input, what the window list alone gave in the same read, with the app still in front.
+  /// `unread`: for the hands' input, what a read that found no surface still saw, with the app still in front.
   func surface(transition: Bool = false, diagnostic: ((String) -> Void)? = nil,
-               windows: ((DesktopQuartzRead) -> Void)? = nil) async -> Surface? {
+               unread: ((DesktopUnreadSurface) -> Void)? = nil) async -> Surface? {
     guard let display = HandsDisplay.main,
       let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid() else { diagnostic?("front_app_or_display_unavailable"); return nil }
     let pid = app.processIdentifier
     let read = await Task.detached(priority: .userInitiated) {
       var reason = "ax_quartz_unavailable"
-      var list: DesktopQuartzRead?
+      var seen: DesktopUnreadSurface?
       // A move to another app or desktop starts only from a focused window with nothing of its app in front,
       // as before. Only the hands' input has the rule for small windows in front.
       let surface = DesktopAX.visibleSurface(pid: pid, display: display, covers: !transition, diagnostic: { reason = $0 },
-        windows: { list = $0 })
-      return (surface, reason, list)
+        unread: { seen = $0 })
+      return (surface, reason, seen)
     }.value
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { diagnostic?("front_app_changed"); return nil }
-    if let list = read.2 { windows?(list) }
+    if read.0 == nil, let seen = read.2 { unread?(seen) }
     guard let value = read.0 else { diagnostic?(read.1); return nil }
     guard DesktopSurfaceScope.permits(window: value.frame, display: CGDisplayBounds(display.id), ordinary: value.ordinary,
       fullScreen: value.fullScreen, activeDisplays: singleDisplay ? 1 : 2, transition: transition, fullScreenConfirmed: value.fullScreenConfirmed)
@@ -354,15 +354,16 @@ import TaskPanelCore
   private func readLook(observer: HandsObserver, image: Bool, elements: Bool, accessibility: Bool, pointer: CGPoint) async -> Result<Observation, HandError> {
     let beforeEpoch = epoch
     var beforeReason = "not_read", afterReason = "not_read"
-    var beforeList: DesktopQuartzRead?, afterList: DesktopQuartzRead?
-    var before = accessibility ? await surface(diagnostic: { beforeReason = $0 }, windows: { beforeList = $0 }) : nil
+    var beforeUnread: DesktopUnreadSurface?, afterUnread: DesktopUnreadSurface?
+    var before = accessibility ? await surface(diagnostic: { beforeReason = $0 }, unread: { beforeUnread = $0 }) : nil
     let coverFrames = before?.covers.map(\.frame) ?? []
     let read = await observer.observe(image: image, elements: elements, accessibility: accessibility, pointer: pointer, coverFrames: coverFrames)
-    var after = accessibility ? await surface(diagnostic: { afterReason = $0 }, windows: { afterList = $0 }) : nil
+    var after = accessibility ? await surface(diagnostic: { afterReason = $0 }, unread: { afterUnread = $0 }) : nil
     // Accessibility can fail for a moment in one of the two reads while the screen holds still. The window list of
-    // that read then confirms the surface of the other one, or the look stays stale.
-    if before == nil, let after { before = confirmed(after, reason: beforeReason, list: beforeList, at: "look_before") }
-    else if after == nil, let before { after = confirmed(before, reason: afterReason, list: afterList, at: "look_after") }
+    // that read, with the name and opacity of each window, then confirms the surface of the other one, or the look
+    // stays stale.
+    if before == nil, let after { before = confirmed(after, unread: beforeUnread, for: .look, at: "look_before") }
+    else if after == nil, let before { after = confirmed(before, unread: afterUnread, for: .look, at: "look_after") }
     guard beforeEpoch == epoch, before?.look == after?.look else {
       let why = beforeEpoch != epoch ? "epoch_moved" : Surface.Look.difference(before?.look, after?.look) ?? "none"
       note("look_stale why=\(why) before=\(beforeReason) after=\(afterReason)")
@@ -390,13 +391,14 @@ import TaskPanelCore
   }
   /// The surface that a read with no surface of its own stands for: `reference`, with the windows above the ordinary
   /// ones that this read saw, when only Accessibility failed in it and its window list shows `reference`'s window as
-  /// it was (`DesktopQuartzConfirmation`). Nil otherwise: a real change of the window, its place, what lies in front
-  /// of it or an open menu still makes the look stale and holds the input back.
-  private func confirmed(_ reference: Surface?, reason: String, list: DesktopQuartzRead?, at site: String) -> Surface? {
-    guard var value = DesktopQuartzConfirmation.surface(nil, reason: reason, read: list, reference: reference, anchor: reference?.anchor),
-      let list else { return nil }
-    value.floating = list.floating
-    note("surface_from_window_list at=\(site) read=\(reason)")
+  /// it was (`DesktopQuartzConfirmation`). Never for keys or typed text. Nil otherwise: a real change of the window,
+  /// its place, its name, what lies in front of it or an open menu still makes the look stale and holds the input back.
+  private func confirmed(_ reference: Surface?, unread: DesktopUnreadSurface?, for use: DesktopQuartzConfirmation.Use,
+                         at site: String) -> Surface? {
+    guard var value = DesktopQuartzConfirmation.surface(nil, unread: unread, reference: reference, held: reference?.reference, for: use),
+      let unread else { return nil }
+    value.floating = unread.windows.floating
+    note("surface_from_window_list at=\(site) read=\(unread.reason)")
     return value
   }
 
@@ -413,10 +415,13 @@ import TaskPanelCore
   func beginInput(steady: Bool = false, places: [CGPoint] = [], allowCover: Bool = false) async -> Bool {
     let expected = epoch
     var reason = "not_read"
-    var list: DesktopQuartzRead?
-    var current = await surface(diagnostic: { reason = $0 }, windows: { list = $0 })
-    // Only Accessibility failed for a moment, and the window list shows the window of the look as it was.
-    if current == nil, expected == epoch { current = confirmed(lease.held?.surface, reason: reason, list: list, at: "input") }
+    var unread: DesktopUnreadSurface?
+    var current = await surface(diagnostic: { reason = $0 }, unread: { unread = $0 })
+    // Only Accessibility failed for a moment, and the window list shows the window of the look as it was. Only a
+    // pointing command may rest on that: keys and typed text keep the whole check of Accessibility.
+    if current == nil, expected == epoch {
+      current = confirmed(lease.held?.surface, unread: unread, for: places.isEmpty ? .keys : .pointing, at: "input")
+    }
     let at = now
     func refuse(_ why: String) -> Bool {
       let age = lease.age(at: at).map { String(format: " age=%.2f", $0) } ?? ""
@@ -458,9 +463,11 @@ import TaskPanelCore
   func inputStillCurrent(steady: Bool = true) async -> Bool {
     guard inputGenerationCurrent, let expected = inputSurface else { return false }
     var reason = "not_read"
-    var list: DesktopQuartzRead?
-    var current = await surface(diagnostic: { reason = $0 }, windows: { list = $0 })
-    if current == nil, inputGenerationCurrent { current = confirmed(expected, reason: reason, list: list, at: "input_check") }
+    var unread: DesktopUnreadSurface?
+    var current = await surface(diagnostic: { reason = $0 }, unread: { unread = $0 })
+    if current == nil, inputGenerationCurrent {
+      current = confirmed(expected, unread: unread, for: inputPlaces.isEmpty ? .keys : .pointing, at: "input_check")
+    }
     func cut(_ why: String) -> Bool {
       note("input_cut why=\(why) read=\(reason) steady=\(steady) places=\(inputPlaces.count)")
       invalidate(); return false
@@ -1202,13 +1209,14 @@ import TaskPanelCore
     /// hands' input. Without it the focused window must be the top one, as a move to another app or desktop needs.
     static func visibleSurface(pid: pid_t, display: HandsDisplay, covers: Bool = true,
                                diagnostic: ((String) -> Void)? = nil, fact: ((String, Bool) -> Void)? = nil,
-                               windows: ((DesktopQuartzRead) -> Void)? = nil) -> Surface? {
+                               unread: ((DesktopUnreadSurface) -> Void)? = nil) -> Surface? {
       guard case .strict(let value) = readSurface(pid: pid, display: display, directional: false, covers: covers,
-        diagnostic: diagnostic, fact: fact, windows: windows) else { return nil }
+        diagnostic: diagnostic, fact: fact, unread: unread) else { return nil }
       return value
     }
-    /// The ordinary windows on the display, front to back, with ClawdTime's own left out, by the same rule as the
-    /// hands' input reads them. Nil when a row on the display names no owner or number.
+    /// The ordinary windows on the display, front to back, with their names and how solid they are, and ClawdTime's
+    /// own left out, by the same rule as the hands' input reads them. Nil when a row on the display names no owner or
+    /// number.
     private static func quartzRead(_ windows: [[String: Any]], listed: [ListedWindow], pid: pid_t, display: CGRect) -> DesktopQuartzRead? {
       var rows: [DesktopWindowEvidence] = []
       for row in windows {
@@ -1216,9 +1224,10 @@ import TaskPanelCore
           let raw = row[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: raw),
           !display.intersection(frame).isEmpty else { continue }
         guard let owner = row[kCGWindowOwnerPID as String] as? Int, let id = row[kCGWindowNumber as String] as? Int else { return nil }
-        rows.append(.init(id: id, pid: owner, title: nil, frame: frame, alpha: row[kCGWindowAlpha as String] as? Double))
+        rows.append(.init(id: id, pid: owner, title: row[kCGWindowName as String] as? String, frame: frame,
+                          alpha: row[kCGWindowAlpha as String] as? Double))
       }
-      return DesktopQuartzRead(pid: Int(pid), rows: rows, menuShown: DesktopWindowVisibility.menuShown(listed, pid: Int(pid), display: display),
+      return DesktopQuartzRead(pid: Int(pid), rows: rows, menuListed: DesktopWindowVisibility.menuShown(listed, pid: Int(pid), display: display),
         floating: OwnWindows.floatingCovers(listed, own: Int(getpid()), display: display))
     }
     static func directionalSurface(pid: pid_t, display: HandsDisplay, diagnostic: ((String) -> Void)?,
@@ -1227,7 +1236,7 @@ import TaskPanelCore
     }
     private static func readSurface(pid: pid_t, display: HandsDisplay, directional: Bool, covers allowed: Bool,
                                     diagnostic: ((String) -> Void)?, fact: ((String, Bool) -> Void)?, count: ((String, Int) -> Void)? = nil,
-                                    windows report: ((DesktopQuartzRead) -> Void)? = nil) -> NavigationSurface? {
+                                    unread report: ((DesktopUnreadSurface) -> Void)? = nil) -> NavigationSurface? {
       let app = app(pid)
       let focusedWindow = element(value(app, kAXFocusedWindowAttribute))
       guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
@@ -1239,7 +1248,6 @@ import TaskPanelCore
       }
       // For the hands' input, the window list alone: it stands when Accessibility fails for a moment in this read.
       let quartz = allowed && !directional ? quartzRead(windows, listed: listed, pid: pid, display: CGDisplayBounds(display.id)) : nil
-      if let quartz { report?(quartz) }
       // While a menu of the app is open, Accessibility names the menu as the focused window, or names no focused window
       // at all (Finder on macOS 26). For the hands' input the window that it opened over is the surface, and the look
       // records that a menu is open. The menu is a window above the ordinary ones: one that the look saw takes the click
@@ -1249,6 +1257,16 @@ import TaskPanelCore
       let menuShown = DesktopWindowVisibility.menuShown(listed, pid: Int(pid), display: CGDisplayBounds(display.id))
       let main = (focusedWindow == nil || role == "AXMenu") && input ? element(value(app, kAXMainWindowAttribute)) : nil
       let mainRole = main.flatMap { value($0, kAXRoleAttribute) as? String }
+      let axMenu = role == "AXMenu"
+      // Only Accessibility failed: what this read still saw goes to the caller with the reason.
+      func unread(_ reason: String) -> NavigationSurface? {
+        diagnostic?(reason)
+        if let quartz {
+          report?(DesktopUnreadSurface(reason: reason, windows: quartz, axMenu: axMenu,
+            axTitle: main.flatMap { value($0, kAXTitleAttribute) as? String }, axMinimized: main.flatMap { value($0, kAXMinimizedAttribute) as? Bool }))
+        }
+        return nil
+      }
       fact?("focusedMenu", role == "AXMenu"); fact?("menuShown", menuShown); fact?("focusedWindowPresent", focusedWindow != nil)
       fact?("menuShownOther", DesktopWindowVisibility.otherMenuShown(listed, pid: Int(pid), own: Int(getpid()), display: CGDisplayBounds(display.id)))
       // Read only when the app names no focused window or names a menu as it.
@@ -1268,7 +1286,7 @@ import TaskPanelCore
         guard let focusedWindow else { diagnostic?("ax_focused_window_unavailable"); return nil }
         focused = focusedWindow
       case .main:
-        guard let main else { diagnostic?("ax_menu_without_window"); return nil }
+        guard let main else { return unread("ax_menu_without_window") }
         focused = main; role = mainRole; menuOpen = true
         fact?("inputMenu", true)
       case .field:
@@ -1276,8 +1294,7 @@ import TaskPanelCore
         focused = main; role = mainRole; fieldOpen = true
         fact?("inputField", true)
       case .none:
-        diagnostic?(focusedWindow == nil && !menuShown ? "ax_focused_window_unavailable" : input ? "ax_menu_without_window" : "ax_menu_open")
-        return nil
+        return unread(focusedWindow == nil && !menuShown ? "ax_focused_window_unavailable" : input ? "ax_menu_without_window" : "ax_menu_open")
       }
       // A sheet hangs from a window and takes the focus: "Do you want to save?". It has no title and no
       // minimized state of its own. Without it as a surface, no button of a sheet could ever be pressed.
@@ -1388,7 +1405,8 @@ import TaskPanelCore
         ordinary: (value(focused, kAXSubroleAttribute) as? String) == kAXStandardWindowSubrole,
         fullScreen: fullScreen(focused), fullScreenConfirmed: confirmed, covers: covers, front: front, unseen: unseen, floating: floating,
         menu: menuOpen, field: fieldOpen,
-        anchor: quartz.flatMap { DesktopQuartzConfirmation.anchor(pid: Int(pid), windowID: windowID, read: $0) })
+        reference: quartz.flatMap { DesktopQuartzConfirmation.anchor(windowID: windowID, windows: $0, axMenu: axMenu) }
+          .map { DesktopQuartzReference(anchor: $0, title: title) })
       diagnostic?(group == nil ? "ax_quartz_matched" : "directional_composition_ready")
       return group.map { .composite(parent, $0) } ?? .strict(parent)
     }
