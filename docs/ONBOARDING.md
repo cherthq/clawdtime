@@ -81,7 +81,7 @@ A click on the request sends it. Nothing is sent by itself.
 - **Terminal.** The `desktop` step starts the panel tucked, so the person can
   answer setup. When setup ends ready, it runs `clawdtime start --chat`. A
   panel that is open already opens its chat. The `ready` line says `Try:` and
-  the request.
+  the request. It comes once, as the last line, after the report.
 - **The Mac app.** The last screen has **Start talking**. It starts the
   desktop with `clawdtime start --chat --foreground`, so the panel opens with
   the chat. When the app runs the desktop already, the button is **Done**. A
@@ -110,17 +110,17 @@ coordinator. Run `clawdtime onboard --phone` again later to pair a phone.
 
 The step ids and their order are fixed.
 
-| Id            | What it does                                                                                                                                                                                                                                                                                                                                                                  | Skip |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
-| `preflight`   | Checks macOS 14 or later, Apple silicon and the installed panel. In the phone and all routes, also the coordinator's `/health` and protocol.                                                                                                                                                                                                                                  | yes  |
-| `model`       | Uses a key that is set already. Then a key in the shell settings, with no question (see [Keys that setup finds](#keys-that-setup-finds)). Otherwise it asks for the provider (OpenAI is the default), then the key with hidden entry. It checks the key with the provider and stores it in the protected key store of `clawdtime keys`.                                       | yes  |
-| `desktop`     | Uses a desktop that runs already, with its project and its work. Otherwise it starts the desktop as `clawdtime start` does, and waits for its authenticated readiness check.                                                                                                                                                                                                  | yes  |
-| `computer`    | Asks for consent to computer use, then turns on the switch of `clawdtime computer on`. A no keeps it off. A desktop that started before the yes starts again while it is idle, so that it uses computer use now.                                                                                                                                                              | yes  |
-| `permissions` | Reads Accessibility and Screen Recording of the exact installed panel, and Screen Recording of the capture helper in shared mode. It names each list of System Settings and each binary as the person sees them there, offers the System Settings pane, and checks again. With `--json` it also checks again by itself every 2 seconds, and goes on when the switches are on. | yes  |
-| `phone`       | Asks for the person's own number, then a yes. Only after the yes does the coordinator text one sign-in code. Then it asks for the code. A paired Mac sends no text.                                                                                                                                                                                                           | yes  |
-| `pairing`     | Asks for the display, then separate answers for view, computer actions and reports, then a final yes. It reuses a valid pairing. It replaces another Mac only on the person's explicit choice.                                                                                                                                                                                | yes  |
-| `connection`  | Starts one shared connection in the background, bound to the running desktop. It reuses a connection of the same desktop. A connection of an earlier desktop ends first. With `--app` it starts none: see [Owners](#owners).                                                                                                                                                  | yes  |
-| `ready`       | One readiness report. It never places a call or sends a text. In Terminal, a first run that is ready opens the chat.                                                                                                                                                                                                                                                          | no   |
+| Id            | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Skip |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| `preflight`   | Checks macOS 14 or later, Apple silicon and the installed panel. In the phone and all routes, also the coordinator's `/health` and protocol.                                                                                                                                                                                                                                                                                                                         | yes  |
+| `model`       | Uses a key that is set already. Then a key in the shell settings, with no question (see [Keys that setup finds](#keys-that-setup-finds)). Otherwise it asks for the provider (OpenAI is the default), then the key with hidden entry. It checks the key with the provider and stores it in the protected key store of `clawdtime keys`. When the chat's default model, of OpenAI, has no key and no chat model is chosen, the chat uses the provider of the key too. | yes  |
+| `desktop`     | Uses a desktop that runs already, with its project and its work. Otherwise it starts the desktop as `clawdtime start` does, and waits for its authenticated readiness check.                                                                                                                                                                                                                                                                                         | yes  |
+| `computer`    | Asks for consent to computer use, then turns on the switch of `clawdtime computer on`. A no keeps it off. A desktop that started before the yes starts again while it is idle, so that it uses computer use now.                                                                                                                                                                                                                                                     | yes  |
+| `permissions` | Reads Accessibility and Screen Recording of the exact installed panel, and Screen Recording of the capture helper in shared mode. It names each list of System Settings and each binary as the person sees them there, offers the System Settings pane, and checks again. With `--json` it also checks again by itself every 2 seconds, and goes on when the switches are on.                                                                                        | yes  |
+| `phone`       | Asks for the person's own number, then a yes. Only after the yes does the coordinator text one sign-in code. Then it asks for the code. A paired Mac sends no text.                                                                                                                                                                                                                                                                                                  | yes  |
+| `pairing`     | Asks for the display, then separate answers for view, computer actions and reports, then a final yes. It reuses a valid pairing. It replaces another Mac only on the person's explicit choice.                                                                                                                                                                                                                                                                       | yes  |
+| `connection`  | Starts one shared connection in the background, bound to the running desktop. It reuses a connection of the same desktop. A connection of an earlier desktop ends first. With `--app` it starts none: see [Owners](#owners).                                                                                                                                                                                                                                         | yes  |
+| `ready`       | One readiness report. It never places a call or sends a text. In Terminal, a first run that is ready opens the chat.                                                                                                                                                                                                                                                                                                                                                 | no   |
 
 When the coordinator is not used, `phone`, `pairing` and `connection` are
 skipped. With computer use off in local mode, `permissions` is skipped too. In
@@ -141,7 +141,9 @@ step reads the shell startup files of the person as text. It runs no shell.
 - A value with `$`, a backtick or a backslash is left alone: it needs a shell.
 - Only a regular file of this user, 256 KiB or smaller, is read.
 - The provider checks the key first. A refused key is not used, and setup
-  asks. A key that is used goes to the protected key store, as a pasted key
+  asks. When the provider cannot be reached, the key is stored, and the
+  report says so: `OpenAI could not be reached to check it, so check the
+internet connection.` The same goes for a pasted key. A key that is used goes to the protected key store, as a pasted key
   does. The report says
   `ClawdTime found your OpenAI key in your shell settings.` The key and the
   file never show in an event or a log.
@@ -158,7 +160,7 @@ question, at a failure, and while the desktop starts.
   `No model key is stored, so ClawdTime cannot plan or chat yet. To add one later, run clawdtime onboard, or clawdtime keys set PROVIDER.`
   A phone step names `clawdtime onboard --phone`.
 - A skip of the desktop while it starts lets that start end, then ends the
-  desktop that it made. No process is left.
+  desktop that it made, its panel too. No process is left.
 - `clawdtime onboard` asks a skipped step again on the next run.
 - The report lists each skipped step with its line, and the `ready` row
   names the steps that the person skipped. It is not a failure. `ready` is
@@ -195,8 +197,19 @@ only, with keys, tokens, phone numbers and email addresses masked. A log over
   it with the same identity while no task, call or voice is open, and the log
   says so. While one is open, nothing is changed, and the details give the
   command that moves the desktop folder aside to start a new one.
+- **The work folder is gone.** The first start makes `~/clawdtime-work`.
+  When the person removed it, setup makes it again, empty, and says so. A
+  project folder that the person chose is never made: it can be on a disk
+  that is not connected now. The step then says that the folder is gone.
+- **A problem that `clawdtime start` names.** Such as a panel that is
+  missing, or a file of the desktop folder that is not private. The step says
+  it in plain words with no path. The whole message is in the details.
 - **Any other stop.** The step names what the service said, with its paths
   in the details.
+
+While the desktop starts, setup shows only one line of the start: a port
+that moved. The other lines name folders, addresses and internal parts. With
+`--json` they go to standard error.
 
 ## Owners
 
@@ -367,6 +380,7 @@ Setup writes only what its steps make:
 | `~/.local/share/clawdtime/computer/keys.json`        | `model`                                                                                    |
 | `~/.local/share/clawdtime/computer/model.json`       | `model`, only when the chosen provider would not plan by default                           |
 | `~/.local/share/clawdtime/computer/config.json`      | `computer`                                                                                 |
+| `~/.local/share/clawdtime/settings.json`             | `model`, only when the chat uses the provider of the key (`model.chat`)                    |
 | `~/.config/clawdtime/shared/connection.json`         | `pairing`                                                                                  |
 | `~/.config/clawdtime/shared/onboard-connection.json` | `connection`, the process, its start and command, and the desktop it serves, no credential |
 | `~/.config/clawdtime/shared/onboard-desktop.json`    | `desktop`, the desktop service that setup started, its start and command, no credential    |
@@ -374,7 +388,7 @@ Setup writes only what its steps make:
 | `~/.config/clawdtime/shared/connection.lock`         | `clawdtime shared run`, the process that holds the one connection                          |
 
 Every file is for its owner only. `CLAWDTIME_CONFIG_HOME` moves the first
-three.
+four.
 
 The pairing saves the path of the capture helper. In an installed release it
 goes through the `current` link of the runtime folder, for example
@@ -389,6 +403,51 @@ process that has ended, or of an earlier release, is cleared with no signal.
 Setup stops the desktop service only when its process began before the
 service wrote its owner lock and runs the task server. Otherwise it sends no
 signal and leaves the lock.
+
+## Sanity suite
+
+`npm run test:onboarding:sanity` runs onboarding as a new person meets it,
+with the real release runtime and no screen. It takes about 5 minutes, and
+it needs a build Mac (see `scripts/release/build-runtime.sh`). So `npm test`
+does not run it.
+
+1. It builds the runtime of the commit at HEAD with
+   `scripts/release/build-runtime.sh`, once for each commit, in
+   `artifacts/onboarding-sanity/`. `CLAWDTIME_SANITY_BUILD=DIR` uses a build
+   that is there already.
+2. It makes a second release of the same runtime with the next version, for
+   the update.
+3. It serves the release on `127.0.0.1` and installs it with
+   `scripts/install.sh` into a new home folder for each case.
+4. It drives the installed `clawdtime onboard --json --app` as the Mac app
+   does, and the Terminal wizard on a pseudo terminal.
+
+Fakes stand only where the outside world is:
+
+| Outside world             | Fake                                                                                                                               |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| The model providers       | A local proxy with a test certificate answers `GET /v1/models` for made-up keys. It can be offline. It lets no other host through. |
+| The panel and the capture | Scripts in `CLAWDTIME_NATIVE_DIR` answer the access checks from a file, as switches in System Settings. No window opens.           |
+| The Trash                 | The uninstall case moves the paths of `clawdtime uninstall --plan --json` to the Trash folder of the test home.                    |
+
+Each desktop gets a port of its own in `desktop-port.json`, so a ClawdTime
+that runs on the Mac is never touched. The suite never answers the System
+Settings question of the Terminal wizard with Return, so no pane opens.
+
+The cases: a fresh first run to Start talking, a rerun, a rerun after a
+stop, a skip at each step and its report, a broken install with no panel, a
+key in the environment and in the shell settings, a refused key in the shell
+settings, an Anthropic key and an OpenAI key that switch the provider, a
+refused key and a key with a space, offline, a desktop that does not start,
+another ClawdTime that runs (use it, or stop it), an update, uninstall and
+install again (with and without `--keep-settings`), no terminal, and the
+Terminal wizard from `install.sh` to the open chat. Each detail and each
+Terminal line is checked for plain words: no path, no local address, no
+internal name, no dash, 25 words or fewer in a sentence.
+
+It writes `artifacts/onboarding-sanity/report.json` (the time to the first
+chat and the number of answers), `terminal.txt` (the whole Terminal text) and
+`runs/` (the events of each setup run).
 
 ## Limits
 
