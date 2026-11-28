@@ -16,7 +16,7 @@ import { Interruptions, interruptionSchema } from "./control/interruptions.js";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { timingSafeEqual, createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import { ClawdTime, DomainError } from "./attention/service.js";
 import { ControlCoordinator } from "./control/coordinator.js";
@@ -793,6 +793,15 @@ export function createApp(
     return c.body(
       readFileSync(new URL("../public/agents.txt", import.meta.url), "utf8"),
     );
+  });
+  // The pictures of the setup guide: a plain PNG name in its own folder.
+  app.get("/images/install/:name", (c) => {
+    const name = c.req.param("name");
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*\.png$/.test(name)) return c.notFound();
+    const file = new URL(`../public/images/install/${name}`, import.meta.url);
+    if (!existsSync(file)) return c.notFound();
+    c.header("Content-Type", "image/png");
+    return c.body(new Uint8Array(readFileSync(file)));
   });
   app.get("/assets/:name", (c) => {
     const name = c.req.param("name");

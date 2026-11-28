@@ -53,6 +53,14 @@ Setup asks for your model key, a yes to computer use, and two macOS
 permissions: Accessibility and Screen Recording. Run setup again at any time. It checks each step and continues from where it stopped. [INSTALL.md](INSTALL.md) has
 each step and the build from source.
 
+**The two permissions.** Accessibility lets ClawdTime click and type for you.
+Screen Recording lets it see the screen. At the Permissions step, click **Open
+System Settings**. Switch on ClawdTime in both lists. Then click **Check
+again**. [INSTALL.md](INSTALL.md#give-the-two-macos-permissions) has each
+step, and the fix when setup still asks.
+
+<img src="docs/images/install/setup-permissions.png" width="480" alt="The Permissions step of the ClawdTime setup, with the Open System Settings and Check again buttons">
+
 [![Watch the ClawdTime demo](https://img.youtube.com/vi/1DTf_1M67aw/maxresdefault.jpg)](https://youtu.be/1DTf_1M67aw)
 
 ## What it does
