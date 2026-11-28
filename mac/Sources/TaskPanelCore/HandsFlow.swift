@@ -83,6 +83,9 @@ public enum HandsGate {
 /// input of a device, as the HID system tells it when the tap sees the event. An event that macOS makes during a
 /// long plan then has the time of the person's last real input, from before the look, and holds nothing. Real
 /// input has its own time, also when the tap reads it late.
+///
+/// An event that the hands post resets that idle time too, as input of a device does. So a time within the slack of
+/// the last event that the hands posted (`posted`) is theirs, not the person's.
 public struct HandsOwnerWatch: Equatable, Sendable {
   /// The mark on every event that the hands send.
   public static let handsMark: Int64 = 0x436C_6177_6454
@@ -101,6 +104,8 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   private var commandInput = false
   /// When the tap began to listen. It did not see the input before then.
   private var listened: Double?
+  /// When the hands last posted an event of their own, and the last key or modifier among them.
+  public private(set) var ownPost: Double?, ownKey: Double?
   public init() {}
   /// The tap began to listen at `time`.
   public mutating func listen(at time: Double) { listened = time }
@@ -110,7 +115,10 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   /// True when the event counted as the person's input for this command.
   @discardableResult public mutating func saw(at time: Double, mark: Int64, hidIdle: Double) -> Bool {
     guard mark != Self.handsMark else { return false }
-    return saw(at: time - (hidIdle.isFinite && hidIdle > 0 ? hidIdle : 0))
+    let device = time - (hidIdle.isFinite && hidIdle > 0 ? hidIdle : 0)
+    // An event of the hands reset the idle time: this time is theirs.
+    if let ownPost, abs(device - ownPost) <= Self.slack { return false }
+    return saw(at: device)
   }
   /// A device gave input at `time`: the person moved the mouse or pressed a key. True when it counts for this command.
   @discardableResult public mutating func saw(at time: Double) -> Bool {
@@ -145,8 +153,19 @@ public struct HandsOwnerWatch: Equatable, Sendable {
     guard let lookBegan else { return true }
     return lastInput >= lookBegan - Self.slack
   }
-  /// The tap stopped listening: what it saw before says nothing about later.
-  public mutating func forget() { self = HandsOwnerWatch() }
+  /// The hands posted an event of their own at `time`, just after it went. `key`: a key or a modifier.
+  public mutating func posted(at time: Double, key: Bool) {
+    guard time.isFinite else { return }
+    ownPost = max(ownPost ?? time, time)
+    if key { ownKey = max(ownKey ?? time, time) }
+  }
+  /// The tap stopped listening: what it saw before says nothing about later. The posts of the hands still reset the
+  /// idle time of the HID system, so they stay.
+  public mutating func forget() {
+    let posts = (ownPost, ownKey)
+    self = HandsOwnerWatch()
+    (ownPost, ownKey) = posts
+  }
 }
 
 /// How often the hands ask for the next command.

@@ -42,8 +42,6 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   /// The trace of the hands (`CLAWDTIME_HANDS_TRACE`). Nil, and so no cost, when it is off.
   let trace = HandsTrace.shared
   nonisolated static let tracing = HandsTrace.shared != nil
-  /// When the hands last posted an event of their own. Kept only for the trace.
-  private var lastOwnPost: Double?
   /// The command that runs now, for the lines of the trace.
   var traceCommand: (kind: String, seq: Int)?
   /// Writes that `check` refused at `site`, and gives `error`.
@@ -174,7 +172,8 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     event.flags = flags
     event.setIntegerValueField(.eventSourceUserData, value: Self.mark)
     event.post(tap: .cghidEventTap)
-    if trace != nil { lastOwnPost = now }
+    // The event resets the idle time of the HID system as input of a device does (`HandsOwnerWatch.posted`).
+    owner.posted(at: now, key: [.keyDown, .keyUp, .flagsChanged].contains(event.type))
   }
   private func mouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton = .left, clicks: Int64 = 0) {
     let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button)
@@ -503,7 +502,7 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
       // The type number and the source only: never the key, the character or the place.
       trace.event(type: Int(type.rawValue), pid: pid, sourceState: state, hidIdle: idle,
                   sessionIdle: CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Self.anyInput),
-                  person: counted, acted: owner.acted, sinceOwn: lastOwnPost.map { time - $0 }, at: time)
+                  person: counted, acted: owner.acted, sinceOwn: owner.ownPost.map { time - $0 }, at: time)
     }
     guard keyCode == Int64(KeyCombo.escapeKey) else { return }
     if type == .keyUp { escapeDown = nil; return }

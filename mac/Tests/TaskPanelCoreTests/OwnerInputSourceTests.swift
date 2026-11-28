@@ -117,6 +117,85 @@ final class OwnerInputSourceTests: XCTestCase {
     XCTAssertFalse(watch.acted)
   }
 
+  // MARK: the events that the hands post reset the idle time of the HID system
+
+  /// The Mac as it was measured: an event that the hands post resets the idle time of the HID system, as input of a
+  /// device does (a key went from 73.2 s to 0.3 s).
+  private struct MeasuredMac {
+    var watch = HandsOwnerWatch()
+    var device = -150.0
+    /// The hands post an event at `time`. It resets the idle time, and the tap sees it with the mark.
+    mutating func hands(at time: Double, key: Bool = false) {
+      device = time
+      watch.posted(at: time, key: key)
+      watch.saw(at: time, mark: HandsOwnerWatch.handsMark, hidIdle: 0)
+    }
+    @discardableResult mutating func madeByTheMac(at time: Double) -> Bool { watch.saw(at: time, mark: 0, hidIdle: time - device) }
+    @discardableResult mutating func person(at time: Double, late: Double = 0) -> Bool {
+      device = time
+      return watch.saw(at: time + late, mark: 0, hidIdle: late)
+    }
+  }
+
+  func testAnEventOfMacOSJustAfterAPostOfTheHandsIsNotThePerson() {
+    var mac = MeasuredMac()
+    mac.watch.listen(at: 0)
+    mac.watch.begin(at: 1, input: true)
+    // The hands click at 1.5 s, and macOS makes an event for the click 30 ms later, with no mark.
+    mac.hands(at: 1.5)
+    XCTAssertFalse(mac.madeByTheMac(at: 1.53))
+    XCTAssertFalse(mac.watch.acted, "a click of the hands, then an event of macOS")
+    // A key of the hands, and an event of macOS that the tap reads late but within the slack of the key.
+    mac.hands(at: 2.0, key: true)
+    XCTAssertFalse(mac.madeByTheMac(at: 2.4))
+    XCTAssertFalse(mac.watch.acted, "a key of the hands, then an event of macOS")
+    // The next command, which rests on a look after the posts, starts clean too.
+    mac.watch.begin(at: 3, input: false)
+    mac.watch.looked(began: 3)
+    mac.watch.begin(at: 4, input: true)
+    XCTAssertFalse(mac.watch.acted)
+  }
+
+  func testRealInputAfterThePostsOfTheHandsIsThePerson() {
+    var mac = MeasuredMac()
+    mac.watch.listen(at: 0)
+    mac.watch.begin(at: 1, input: true)
+    mac.hands(at: 1.5)
+    mac.madeByTheMac(at: 1.53)
+    XCTAssertFalse(mac.watch.acted)
+    // The person moves the mouse at 2 s, well after the last post of the hands.
+    XCTAssertTrue(mac.person(at: 2.0))
+    XCTAssertTrue(mac.watch.acted)
+    // Read late, the input keeps its own time and still counts.
+    var late = MeasuredMac()
+    late.watch.listen(at: 0)
+    late.watch.begin(at: 1, input: true)
+    late.hands(at: 1.2)
+    XCTAssertTrue(late.person(at: 1.6, late: 0.5))
+    XCTAssertTrue(late.watch.acted)
+  }
+
+  func testTheSlackOfAPostCountsOnBothSides() {
+    // The HID system can take the posted event a moment before the clock is read after the post.
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    watch.begin(at: 1, input: true)
+    watch.posted(at: 2.0, key: false)
+    XCTAssertFalse(watch.saw(at: 2.05, mark: 0, hidIdle: 0.1), "1.95 s: just before the post")
+    XCTAssertFalse(watch.saw(at: 2.09, mark: 0, hidIdle: 0), "2.09 s: in the slack")
+    XCTAssertFalse(watch.acted)
+    XCTAssertTrue(watch.saw(at: 2.2, mark: 0, hidIdle: 0), "2.2 s: after the slack")
+    // Forgetting what the tap saw keeps the posts: they still reset the idle time.
+    var kept = HandsOwnerWatch()
+    kept.listen(at: 0)
+    kept.posted(at: 5, key: false)
+    kept.forget()
+    kept.listen(at: 4.9)
+    kept.begin(at: 4.95, input: true)
+    XCTAssertFalse(kept.saw(at: 5.05, mark: 0, hidIdle: 0.04))
+    XCTAssertFalse(kept.acted)
+  }
+
   func testAnIdleTimeThatCannotBeReadCountsAsThePerson() {
     for idle: Double in [.nan, -1, -.infinity] {
       var watch = HandsOwnerWatch()
