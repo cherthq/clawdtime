@@ -106,6 +106,10 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   private var listened: Double?
   /// When the hands last posted an event of their own, and the last key or modifier among them.
   public private(set) var ownPost: Double?, ownKey: Double?
+  /// macOS guarded the keyboard at a check since the HID system was last read with the guard off.
+  private var blind = false
+  /// Seconds after a key that the hands posted in which the last key of the HID system is that key.
+  public static let ownKeyWindow = 0.5
   public init() {}
   /// The tap began to listen at `time`.
   public mutating func listen(at time: Double) { listened = time }
@@ -130,11 +134,16 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   }
   /// While macOS guards the keyboard the tap sees no key. The HID system tells, read at `time`, how many seconds
   /// ago a key last went down (`keyIdle`, see `KeyboardGuard.keyIdle`). That key is the person's input at
-  /// `time - keyIdle`, with the rules and the slack of the tap. A read can come later than the key: a key after the
-  /// last look and before a command that sends input still holds that input. True when it counts for this command.
+  /// `time - keyIdle`, with the rules and the slack of the tap, when it came after the last look and not in
+  /// `ownKeyWindow` after a key that the hands posted: a posted key resets that idle time too. A read can come later
+  /// than the key: a key after the last look and before a command that sends input still holds that input. True when
+  /// it counts for this command.
   @discardableResult public mutating func sawKeys(at time: Double, keyIdle: Double?) -> Bool {
     guard let keyIdle, keyIdle.isFinite, keyIdle >= 0, time.isFinite else { return false }
-    if saw(at: time - keyIdle) { return true }
+    let key = time - keyIdle
+    if let ownKey, key >= ownKey - Self.slack, key <= ownKey + Self.ownKeyWindow { return false }
+    if let lookBegan, key < lookBegan - Self.slack { return false }
+    if saw(at: key) { return true }
     guard commandInput, lastInput != nil, actedSinceLook else { return false }
     acted = true
     return true
@@ -159,6 +168,14 @@ public struct HandsOwnerWatch: Equatable, Sendable {
     ownPost = max(ownPost ?? time, time)
     if key { ownKey = max(ownKey ?? time, time) }
   }
+  /// `secureInput`: macOS guards the keyboard at this check, so the tap sees no key. True when the HID system is read
+  /// for the person's keys (`sawKeys`): the guard is on now, or it was on at an earlier check and this is the first
+  /// check since it turned off, so that keys typed while the tap was blind still count.
+  public mutating func readsHiddenKeys(secureInput: Bool) -> Bool {
+    if secureInput { blind = true; return true }
+    defer { blind = false }
+    return blind
+  }
   /// The tap stopped listening: what it saw before says nothing about later. The posts of the hands still reset the
   /// idle time of the HID system, so they stay.
   public mutating func forget() {
@@ -166,6 +183,35 @@ public struct HandsOwnerWatch: Equatable, Sendable {
     self = HandsOwnerWatch()
     (ownPost, ownKey) = posts
   }
+}
+
+/// Escape held for Stop while macOS guards the keyboard. The tap then sees no key, so the hands read the state of
+/// the key in the HID system every `HandsGate.escapePoll` seconds. Escape down at each read for `HandsGate.escapeHold`
+/// seconds is Stop, as a hold that the tap sees.
+public struct EscapeHoldWatch: Equatable, Sendable {
+  /// The first read of this hold that found Escape down.
+  private var downSince: Double?
+  /// This hold gave Stop already.
+  private var stopped = false
+  public init() {}
+  /// One read at `time`: `down` says that Escape is down now. True once for each hold of `HandsGate.escapeHold`.
+  public mutating func poll(at time: Double, down: Bool) -> Bool {
+    guard down, time.isFinite else { downSince = nil; stopped = false; return false }
+    let since = downSince ?? time
+    downSince = since
+    guard !stopped, time - since >= HandsGate.escapeHold else { return false }
+    stopped = true
+    return true
+  }
+  /// The tap reads Escape again: a hold starts from the beginning.
+  public mutating func reset() { self = EscapeHoldWatch() }
+}
+
+extension HandsGate {
+  /// The seconds that Escape is held for Stop, at the tap and in the HID system.
+  public static let escapeHold = 0.6
+  /// The seconds between two reads of Escape in the HID system while the tap is blind.
+  public static let escapePoll = 0.1
 }
 
 /// How often the hands ask for the next command.

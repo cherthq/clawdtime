@@ -201,6 +201,108 @@ final class KeyboardGuardTests: XCTestCase {
     XCTAssertFalse(before.acted)
   }
 
+  func testAKeyThatTheHandsPostedIsNotThePersons() {
+    // A posted key resets the idle time of the HID system as a key of the keyboard does.
+    XCTAssertEqual(HandsOwnerWatch.ownKeyWindow, 0.5)
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    watch.begin(at: 1, input: false)
+    watch.looked(began: 1)
+    // The hands type at 5 s. A Tab moves the keyboard to a password field, and the guard comes on.
+    watch.begin(at: 5, input: true)
+    watch.posted(at: 5.0, key: true)
+    watch.posted(at: 5.2, key: true)
+    // The next checks read the HID system: its last key is the last key of the hands.
+    XCTAssertFalse(watch.sawKeys(at: 5.6, keyIdle: 0.4))
+    XCTAssertFalse(watch.sawKeys(at: 6.0, keyIdle: 0.35), "0.45 s after the key of the hands")
+    XCTAssertFalse(watch.acted)
+    watch.begin(at: 7, input: true)
+    XCTAssertFalse(watch.acted, "the next input rests on the same look")
+    // A key of the person after that window counts.
+    XCTAssertTrue(watch.sawKeys(at: 7.6, keyIdle: 0.1))
+    XCTAssertTrue(watch.acted)
+    // A mouse event of the hands is no key: it does not hide a key of the person.
+    var mouse = HandsOwnerWatch()
+    mouse.listen(at: 0)
+    mouse.begin(at: 1, input: true)
+    mouse.posted(at: 2.0, key: false)
+    XCTAssertTrue(mouse.sawKeys(at: 2.2, keyIdle: 0.1))
+  }
+
+  func testAKeyBeforeTheLastLookIsNotThePersons() {
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    watch.begin(at: 1, input: false)
+    watch.looked(began: 1)
+    watch.begin(at: 4, input: false)
+    watch.looked(began: 4)
+    watch.begin(at: 9, input: true)
+    // A key at 2 s, between the two looks.
+    XCTAssertFalse(watch.sawKeys(at: 9.1, keyIdle: 7.1))
+    XCTAssertFalse(watch.acted)
+    // A key at 5 s, after the last look.
+    XCTAssertTrue(watch.sawKeys(at: 9.2, keyIdle: 4.2))
+    XCTAssertTrue(watch.acted)
+  }
+
+  func testTheHIDSystemIsReadWhileTheTapIsBlindAndOnceAfter() {
+    var watch = HandsOwnerWatch()
+    XCTAssertFalse(watch.readsHiddenKeys(secureInput: false))
+    XCTAssertTrue(watch.readsHiddenKeys(secureInput: true))
+    XCTAssertTrue(watch.readsHiddenKeys(secureInput: true))
+    // The guard turned off: the first check still reads, for the keys typed while the tap was blind.
+    XCTAssertTrue(watch.readsHiddenKeys(secureInput: false))
+    XCTAssertFalse(watch.readsHiddenKeys(secureInput: false))
+    // A tap that stopped listening forgets that it was blind.
+    XCTAssertTrue(watch.readsHiddenKeys(secureInput: true))
+    watch.forget()
+    XCTAssertFalse(watch.readsHiddenKeys(secureInput: false))
+  }
+
+  func testKeysTypedWhileTheTapWasBlindCountAfterTheGuardDrops() {
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    watch.begin(at: 1, input: false)
+    watch.looked(began: 1)
+    watch.begin(at: 2, input: false)
+    // The guard is on at the check of 2 s, and no key went down yet.
+    XCTAssertTrue(watch.readsHiddenKeys(secureInput: true))
+    XCTAssertFalse(watch.sawKeys(at: 2, keyIdle: 30))
+    // The person types at 3 s, the guard drops at 3.5 s, and the next check comes at 4 s.
+    let reads = watch.readsHiddenKeys(secureInput: false)
+    XCTAssertTrue(reads)
+    if reads { watch.sawKeys(at: 4, keyIdle: 1) }
+    XCTAssertTrue(watch.acted)
+  }
+
+  // MARK: Escape held while the tap is blind
+
+  func testEscapeHeldWhileTheTapIsBlindStopsAfterTheHoldOfTheTap() {
+    XCTAssertEqual(HandsGate.escapeHold, 0.6)
+    XCTAssertEqual(HandsGate.escapePoll, 0.1)
+    var hold = EscapeHoldWatch()
+    XCTAssertFalse(hold.poll(at: 10.0, down: true))
+    XCTAssertFalse(hold.poll(at: 10.3, down: true))
+    XCTAssertFalse(hold.poll(at: 10.59, down: true))
+    XCTAssertTrue(hold.poll(at: 10.61, down: true))
+    // Once for each hold.
+    XCTAssertFalse(hold.poll(at: 10.7, down: true))
+    XCTAssertFalse(hold.poll(at: 12.0, down: true))
+    // Short presses do not stop the work.
+    XCTAssertFalse(hold.poll(at: 12.1, down: false))
+    XCTAssertFalse(hold.poll(at: 12.2, down: true))
+    XCTAssertFalse(hold.poll(at: 12.6, down: false))
+    XCTAssertFalse(hold.poll(at: 12.7, down: true))
+    XCTAssertFalse(hold.poll(at: 13.2, down: true))
+    XCTAssertTrue(hold.poll(at: 13.31, down: true))
+    // When the guard drops, the tap reads Escape again: the hold starts from the beginning.
+    var cut = EscapeHoldWatch()
+    XCTAssertFalse(cut.poll(at: 1.0, down: true))
+    cut.reset()
+    XCTAssertFalse(cut.poll(at: 1.65, down: true))
+    XCTAssertTrue(cut.poll(at: 2.3, down: true))
+  }
+
   // MARK: typing
 
   func testAPasswordFieldIsWhatTheTreeSaysOrAnyGuard() {

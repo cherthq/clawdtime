@@ -86,6 +86,8 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   private var tap: CFMachPort?
   private var tapSource: CFRunLoopSource?
   private var escapeDown: Date?
+  /// Reads Escape in the HID system while the tap listens and macOS guards the keyboard (`EscapeHoldWatch`).
+  private var escapePoll: Task<Void, Never>?
   private var watchTried: Date?
   /// Where a drag holds the button down now.
   private var held: CGPoint?
@@ -144,10 +146,10 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   }
   /// While macOS guards the keyboard the tap sees no key, Escape held for Stop among them. The HID system still tells
   /// when a key of the keyboard last went down or a modifier changed: that key is the person's, with the rules of
-  /// `HandsOwnerWatch`. Only the HID system state is read. The hands post their own keys from a source of the
-  /// combined session state (`source`), so they do not count here.
+  /// `HandsOwnerWatch.sawKeys`. A key that the hands posted resets that time too, so it does not count in a moment
+  /// after it. The first check after the guard drops still reads, for the keys typed while the tap was blind.
   func readUnseenKeys() {
-    guard tap != nil, secureInput else { return }
+    guard tap != nil, owner.readsHiddenKeys(secureInput: secureInput) else { return }
     let idle = KeyboardGuard.keyIdle(keyDown: CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown),
                                      flagsChanged: CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .flagsChanged))
     owner.sawKeys(at: now, keyIdle: idle)
@@ -473,6 +475,25 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     tap = made; tapSource = loop
     owner.listen(at: now)
     trace?.tap(listening: true, at: now)
+    pollEscape()
+  }
+  /// While the tap listens, a run is active. While macOS also guards the keyboard, the tap sees no Escape, so the
+  /// state of the key in the HID system is read every `HandsGate.escapePoll` seconds. A hold of `HandsGate.escapeHold`
+  /// is Stop, as at the tap. Only the key state is read: nothing is posted.
+  private func pollEscape() {
+    escapePoll?.cancel()
+    escapePoll = Task { @MainActor [weak self] in
+      var hold = EscapeHoldWatch()
+      while !Task.isCancelled {
+        guard let input = self, input.tap != nil else { return }
+        if input.secureInput {
+          if hold.poll(at: input.now, down: CGEventSource.keyState(.hidSystemState, key: KeyCombo.escapeKey)) { input.onEscapeHold?() }
+        } else {
+          hold.reset()
+        }
+        try? await Task.sleep(nanoseconds: UInt64(HandsGate.escapePoll * 1_000_000_000))
+      }
+    }
   }
   func unwatch() {
     guard let tap else { return }
@@ -480,6 +501,7 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     if let tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), tapSource, .commonModes) }
     CFMachPortInvalidate(tap)
     self.tap = nil; tapSource = nil; escapeDown = nil; watchTried = nil
+    escapePoll?.cancel(); escapePoll = nil
     // Nobody listens now: what the tap saw says nothing about later.
     owner.forget()
     trace?.tap(listening: false, at: now)
@@ -510,7 +532,7 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     let pressed = Date()
     escapeDown = pressed
     Task { [weak self] in
-      try? await Task.sleep(nanoseconds: 600_000_000)
+      try? await Task.sleep(nanoseconds: UInt64(HandsGate.escapeHold * 1_000_000_000))
       // Still the same press, and the key itself is still down: this is Stop.
       guard let self, self.escapeDown == pressed, CGEventSource.keyState(.hidSystemState, key: KeyCombo.escapeKey) else { return }
       self.escapeDown = nil
