@@ -40,6 +40,7 @@
         <p class="guide-jump">
           <a href="#mac-app">Way 1: the Mac app</a
           ><a href="#one-command">Way 2: one command</a
+          ><a href="#permissions">The two permissions</a
           ><a href="#coding-agent">Your coding agent</a
           ><a href="#first-request">Your first request</a>
         </p>
@@ -71,10 +72,8 @@
               <strong>Turn on computer use.</strong> Say yes when setup asks.
             </li>
             <li>
-              <strong>Give two permissions.</strong> Choose
-              <b>Open System Settings</b>. In Accessibility, turn on ClawdTime.
-              In Screen Recording, turn on ClawdTime. Come back to setup. It
-              checks again.
+              <strong>Give two permissions.</strong> Follow
+              <a href="#permissions">the permission steps</a>.
             </li>
             <li>
               <strong>Finish.</strong> Choose <b>Finish</b>. The mascot appears
@@ -82,9 +81,8 @@
             </li>
           </ol>
           <p class="guide-note">
-            On macOS 15 and later, the Screen Recording list is named Screen
-            &amp; System Audio Recording. <b>Skip for now</b> is on every step.
-            The last screen says what a skipped step leaves undone.
+            <b>Skip for now</b> is on every step. The last screen says what a
+            skipped step leaves undone.
           </p>
         </section>
         <section id="one-command">
@@ -138,7 +136,124 @@
           </ol>
           <p class="guide-note">
             When you use another terminal app, such as iTerm, turn on that app
-            instead of Terminal.
+            instead of Terminal. See
+            <a href="#terminal-permissions">Terminal installs</a>.
+          </p>
+        </section>
+        <section id="permissions">
+          <h2>Give the two macOS permissions</h2>
+          <p>ClawdTime needs two permissions from macOS:</p>
+          <ul class="guide-reasons">
+            <li>
+              <b>Accessibility</b>: ClawdTime uses it to click and type for you.
+            </li>
+            <li>
+              <b>Screen Recording</b>: ClawdTime uses it to see the screen.
+            </li>
+          </ul>
+          <p class="guide-note">
+            On macOS 15 and later, the Screen Recording list has the name Screen
+            &amp; System Audio Recording.
+          </p>
+          <ol class="guide-steps permission-steps">
+            <li><strong>Open ClawdTime from Applications.</strong></li>
+            <li>
+              <strong>Follow the setup to the Permissions step.</strong>
+              <figure class="guide-shot">
+                <img
+                  src="/images/install/setup-permissions.png"
+                  width="600"
+                  height="380"
+                  alt="The Permissions step of the ClawdTime setup, with the Open System Settings and Check again buttons"
+                  loading="lazy"
+                  decoding="async"
+                />
+              </figure>
+            </li>
+            <li>
+              <strong>Click Open System Settings.</strong> System Settings opens
+              Privacy &amp; Security, Accessibility.
+            </li>
+            <li>
+              <strong>Switch on ClawdTime in the list.</strong> macOS can ask
+              for your password or Touch ID. If ClawdTime is not in the list,
+              click <b>+</b> below the list. Choose
+              <code>/Applications/ClawdTime.app</code>. Click <b>Open</b>.
+              <!-- PLACEHOLDER: system-settings-accessibility.png. Add a cropped real screenshot of Privacy & Security, Accessibility, with ClawdTime switched on, to public/images/install/ and docs/images/install/. Then add it here as a figure like the one in step 2, with its width, height and alt text. -->
+            </li>
+            <li>
+              <strong>Click Screen &amp; System Audio Recording.</strong> It is
+              in Privacy &amp; Security.
+            </li>
+            <li>
+              <strong>Switch on ClawdTime in the same way.</strong>
+              <!-- PLACEHOLDER: system-settings-screen-recording.png. Add a cropped real screenshot of Privacy & Security, Screen & System Audio Recording, with ClawdTime switched on, to public/images/install/ and docs/images/install/. Then add it here as a figure like the one in step 2, with its width, height and alt text. -->
+            </li>
+            <li>
+              <strong>In the ClawdTime setup, click Check again.</strong>
+            </li>
+            <li>
+              <strong>Setup goes on to the next step.</strong> When all steps
+              are done, it says ClawdTime is ready.
+              <figure class="guide-shot">
+                <img
+                  src="/images/install/setup-ready.png"
+                  width="480"
+                  height="512"
+                  alt="The end of the ClawdTime setup: ClawdTime is ready, every step has a check mark, and a Start talking button"
+                  loading="lazy"
+                  decoding="async"
+                />
+              </figure>
+            </li>
+          </ol>
+          <h3 id="still-asks">Setup still asks for a permission</h3>
+          <p>
+            After an update, a switch can show on while setup still asks. macOS
+            keeps the permission of the older ClawdTime build. Do one of these
+            two fixes.
+          </p>
+          <figure class="guide-shot">
+            <img
+              src="/images/install/setup-permissions-reset.png"
+              width="600"
+              height="460"
+              alt="The Permissions step says that macOS holds the permission of an older ClawdTime. It shows the Reset ClawdTime permissions button"
+              loading="lazy"
+              decoding="async"
+            />
+          </figure>
+          <p><b>Fix 1: reset the permissions.</b></p>
+          <ol class="guide-fix">
+            <li>
+              Click <b>Reset ClawdTime permissions</b>. It is in the setup, and
+              in Settings, Permissions.
+            </li>
+            <li>Switch on ClawdTime again in Accessibility.</li>
+            <li>
+              Switch on ClawdTime again in Screen &amp; System Audio Recording.
+            </li>
+            <li>In the setup, click <b>Check again</b>.</li>
+          </ol>
+          <p><b>Fix 2: remove ClawdTime and add it again.</b></p>
+          <ol class="guide-fix">
+            <li>In Accessibility, select ClawdTime.</li>
+            <li>Click the minus button below the list.</li>
+            <li>
+              Add <code>/Applications/ClawdTime.app</code> again with <b>+</b>.
+            </li>
+            <li>Switch on ClawdTime.</li>
+            <li>
+              Do steps 1 to 4 again in Screen &amp; System Audio Recording.
+            </li>
+            <li>In the setup, click <b>Check again</b>.</li>
+          </ol>
+          <h3 id="terminal-permissions">Terminal installs</h3>
+          <p>
+            With the command of way 2, ClawdTime runs in a terminal app. The
+            permission belongs to the terminal app that you run ClawdTime in.
+            Switch on Terminal in both lists. When you use another terminal app,
+            switch on that app.
           </p>
         </section>
         <section id="coding-agent">
@@ -213,7 +328,8 @@ Install ClawdTime on this Mac. ClawdTime is a computer use agent. It uses the ap
           </p>
           <p>
             macOS asks for the two permissions again after an update. Setup
-            checks this and tells you.
+            checks this and tells you. When a switch shows on and setup still
+            asks, see <a href="#still-asks">Setup still asks</a>.
           </p>
         </section>
         <section id="uninstall">

@@ -19,13 +19,12 @@ Choose one of two ways. Both run the same setup.
 3. Open ClawdTime from Applications. Choose **Set up ClawdTime**.
 4. Choose your provider. Paste your key in the secure field.
 5. Say yes to computer use.
-6. Choose **Open System Settings**. Turn on ClawdTime in Accessibility, and in
-   Screen Recording. Come back to setup. It checks again.
+6. Give the two macOS permissions. Follow
+   [the permission steps](#give-the-two-macos-permissions).
 7. Choose **Finish**. The mascot appears on your desktop.
 
-On macOS 15 and later, the Screen Recording list is named Screen & System
-Audio Recording. **Skip for now** is on every step. The last screen says what a
-skipped step leaves undone. [docs/MAC_APP.md](docs/MAC_APP.md) tells more about
+**Skip for now** is on every step. The last screen says what a skipped step
+leaves undone. [docs/MAC_APP.md](docs/MAC_APP.md) tells more about
 the app.
 
 ## Way 2: one command
@@ -50,7 +49,8 @@ It does these steps. It never uses sudo.
 
 The setup asks for your model key at a hidden prompt, and for a yes to
 computer use. Then it asks you to turn on Terminal in Accessibility and in
-Screen Recording. When you use another terminal app, turn on that app.
+Screen Recording. When you use another terminal app, turn on that app. See
+[Terminal installs](#terminal-installs).
 
 Run `clawdtime onboard` again at any time. It checks each step and continues from where it stopped.
 
@@ -80,6 +80,76 @@ Install ClawdTime on this Mac. ClawdTime is a computer use agent. It uses the ap
    If the installer printed a command that adds clawdtime to PATH, tell me to run that command first.
    The setup asks for my model key at a hidden prompt. It also asks for macOS permissions that only I can give.
 ```
+
+## Give the two macOS permissions
+
+ClawdTime needs two permissions from macOS:
+
+- **Accessibility**: ClawdTime uses it to click and type for you.
+- **Screen Recording**: ClawdTime uses it to see the screen.
+
+On macOS 15 and later, the Screen Recording list has the name Screen & System
+Audio Recording.
+
+1. Open ClawdTime from Applications.
+2. Follow the setup to the **Permissions** step.
+
+   <img src="docs/images/install/setup-permissions.png" width="600" alt="The Permissions step of the ClawdTime setup, with the Open System Settings and Check again buttons">
+
+3. Click **Open System Settings**. System Settings opens Privacy & Security,
+   Accessibility.
+4. Switch on **ClawdTime** in the list. macOS can ask for your password or
+   Touch ID.
+
+   If ClawdTime is not in the list, click **+** below the list. Choose
+   `/Applications/ClawdTime.app`. Click **Open**.
+
+   <!-- PLACEHOLDER: system-settings-accessibility.png. Add a cropped real screenshot of Privacy & Security, Accessibility, with ClawdTime switched on, to docs/images/install/ and public/images/install/. Then replace this comment with:
+   <img src="docs/images/install/system-settings-accessibility.png" width="600" alt="Privacy & Security, Accessibility, with ClawdTime switched on">
+   -->
+
+5. In Privacy & Security, click **Screen & System Audio Recording**.
+6. Switch on **ClawdTime** in the same way.
+
+   <!-- PLACEHOLDER: system-settings-screen-recording.png. Add a cropped real screenshot of Privacy & Security, Screen & System Audio Recording, with ClawdTime switched on, to docs/images/install/ and public/images/install/. Then replace this comment with:
+   <img src="docs/images/install/system-settings-screen-recording.png" width="600" alt="Privacy & Security, Screen & System Audio Recording, with ClawdTime switched on">
+   -->
+
+7. In the ClawdTime setup, click **Check again**.
+8. Setup goes on to the next step. When all steps are done, it says
+   **ClawdTime is ready**.
+
+   <img src="docs/images/install/setup-ready.png" width="480" alt="The end of the ClawdTime setup: ClawdTime is ready, every step has a check mark, and a Start talking button">
+
+### Setup still asks for a permission
+
+After an update, a switch can show on while setup still asks. macOS keeps the
+permission of the older ClawdTime build. Do one of these two fixes.
+
+<img src="docs/images/install/setup-permissions-reset.png" width="600" alt="The Permissions step says that macOS holds the permission of an older ClawdTime. It shows the Reset ClawdTime permissions button">
+
+**Fix 1: reset the permissions.**
+
+1. Click **Reset ClawdTime permissions**. It is in the setup, and in
+   Settings, Permissions.
+2. Switch on ClawdTime again in Accessibility.
+3. Switch on ClawdTime again in Screen & System Audio Recording.
+4. In the setup, click **Check again**.
+
+**Fix 2: remove ClawdTime and add it again.**
+
+1. In Accessibility, select ClawdTime.
+2. Click the minus button below the list.
+3. Add `/Applications/ClawdTime.app` again with **+**.
+4. Switch on ClawdTime.
+5. Do steps 1 to 4 again in Screen & System Audio Recording.
+6. In the setup, click **Check again**.
+
+### Terminal installs
+
+With the command of way 2, ClawdTime runs in a terminal app. The permission
+belongs to the terminal app that you run ClawdTime in. Switch on Terminal in
+both lists. When you use another terminal app, switch on that app.
 
 ## Your first request
 
@@ -164,7 +234,9 @@ curl -fsSL https://www.clawdtime.com/install.sh | CLAWDTIME_ALLOW_DOWNGRADE=1 sh
 ```
 
 macOS gives each build of the panel its own permissions. After an update, turn
-on the two permissions again. The setup checks this.
+on the two permissions again. The setup checks this. When a switch shows on and
+setup still asks, see
+[Setup still asks for a permission](#setup-still-asks-for-a-permission).
 
 ## Uninstall
 
