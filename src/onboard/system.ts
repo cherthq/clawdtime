@@ -28,7 +28,7 @@ import {
   unlinkDesktopFolder,
 } from "../../connectors/agents/desktop-chat.js";
 import { stateRoot } from "../../connectors/agents/hooks.js";
-import type { OtherInstall } from "../desktop-start.js";
+import { DesktopStartError, type OtherInstall } from "../desktop-start.js";
 import { inspectDesktopReadiness } from "../../connectors/agents/desktop-readiness.js";
 import { readDesktopPrivateJSON } from "../control/task-desktop-config.js";
 import type { Provider } from "../../connectors/computer/providers.js";
@@ -572,6 +572,61 @@ function setupDesktop(
     },
     forget: () => rmSync(file, { force: true }),
   };
+}
+
+/** A message with each path in it as "a file", for a reason that names no path. */
+const withoutPaths = (text: string) =>
+  text
+    .replace(/'?(?:~|\.{0,2})?\/[^\s'",)]*'?/g, "a file")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** The plain reason of each problem that `clawdtime start` names in its own words. */
+const startReasons: [RegExp, string][] = [
+  [
+    /^The panel is missing from /,
+    "The ClawdTime panel is missing from this install, so ClawdTime did not start. Install ClawdTime again, then try again.",
+  ],
+  [
+    /^The project folder of this desktop is gone\./,
+    "The folder that ClawdTime works in is gone, so ClawdTime did not start. Make the folder again or connect its disk, then try again.",
+  ],
+  [
+    /is not an owner-only file of this user|cannot be read\. Look at it before you start the desktop\./,
+    "A settings file of ClawdTime is not private to you or cannot be read, so ClawdTime did not start. Look at the file in the details, then try again.",
+  ],
+  [
+    /^Another desktop launch runs now\./,
+    "Another start of ClawdTime runs now, so ClawdTime did not start. Wait until it ends, then try again.",
+  ],
+];
+
+/**
+ * Why a desktop start failed, as a setup screen says it: a reason that names
+ * no path, and the whole message in the details. `clawdtime start` names a
+ * problem with its path (the panel, the project folder, a file of the
+ * desktop folder); a reason with a path in it would reach the person only as
+ * a fixed sentence. A DesktopStartError has its own words already.
+ */
+export function startProblem(error: unknown): unknown {
+  if (error instanceof DesktopStartError || !(error instanceof Error))
+    return error;
+  const message = error.message.slice(0, 1000);
+  const known = startReasons.find(([pattern]) => pattern.test(message))?.[1];
+  const said = withoutPaths(message);
+  // A message that may hold a secret stays out of the reason.
+  const quotable =
+    said.length <= 200 &&
+    !/[A-Za-z0-9_+/=-]{32,}/.test(said) &&
+    !/\+?\d[\d ]{6,}/.test(said);
+  return new DesktopStartError(
+    "stopped",
+    known ??
+      (quotable
+        ? `ClawdTime did not start: ${said}`
+        : "ClawdTime did not start. Nothing was replaced."),
+    [`It said: ${message}`],
+  );
 }
 
 /** The ports of the real Mac. */

@@ -4,8 +4,17 @@
  * protocol over standard input and output. See docs/ONBOARDING.md.
  */
 import { execFile } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  realpathSync,
+} from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
+import { desktopStateFolder } from "../connectors/agents/desktop-chat.js";
+import { readDesktopPrivateJSON } from "../src/control/task-desktop-config.js";
 import type { Readable, Writable } from "node:stream";
 import { isatty, ReadStream, WriteStream } from "node:tty";
 import { OnboardEngine, type OnboardPorts } from "../src/onboard/engine.js";
@@ -17,8 +26,12 @@ import {
   type OnboardIO,
   type StepEvent,
 } from "../src/onboard/protocol.js";
-import { macPorts, packageVersion } from "../src/onboard/system.js";
-import { checkoutRoot, startCli } from "./start.js";
+import {
+  macPorts,
+  packageVersion,
+  startProblem,
+} from "../src/onboard/system.js";
+import { checkoutRoot, defaultProjectName, startCli } from "./start.js";
 
 export const onboardHelp = `clawdtime onboard: set up ClawdTime on this Mac, then talk to it
   clawdtime onboard [--phone] [--local] [--coordinator HTTPS_ORIGIN] [--json] [--app]
@@ -169,7 +182,8 @@ export class TerminalWizard implements OnboardIO {
       return;
     }
     this.titles.set(event.id, event.title);
-    if (event.state === "pending") return;
+    // The ready line comes once, after the report of `done`.
+    if (event.state === "pending" || event.id === "ready") return;
     // Each detail is shown once; a question shows it when it changes.
     const key = `${event.id}:${event.state}:${event.detail ?? ""}`;
     const said = this.shown.get(event.id) !== key;
@@ -475,21 +489,82 @@ function parse(args: string[]) {
 }
 
 /**
+ * What a desktop start says that a person at setup needs: a port that moved.
+ * The rest (the project folder, the address of the service, the panel
+ * request) names paths and internal parts, and goes to `aside`.
+ */
+const forSetup = (line: string) =>
+  /^Port \d+ is in use by .*This desktop uses port \d+ from now on\.$/.test(
+    line,
+  );
+const quiet =
+  (say: (line: string) => void, aside: (line: string) => void) =>
+  (line: string) => (forSetup(line) ? say(line) : aside(line));
+
+/**
+ * The default work folder (~/clawdtime-work) that the first start made,
+ * when the desktop is bound to it and the person removed it: setup makes it
+ * again, empty, so that a retry can work, also in the app. A folder that the
+ * person chose is never made: it may sit on a disk that is not there now.
+ */
+function restoreWorkFolder(base: {
+  env: Record<string, string | undefined>;
+  home: string;
+}): boolean {
+  const folder = desktopStateFolder(base);
+  if (!folder) return false;
+  let project: unknown;
+  try {
+    project = (
+      readDesktopPrivateJSON(join(folder, "local-config.json")) as {
+        projectRoot?: unknown;
+      }
+    ).projectRoot;
+  } catch {
+    return false;
+  }
+  let home: string;
+  try {
+    home = realpathSync(base.home);
+  } catch {
+    return false;
+  }
+  const work = join(home, defaultProjectName);
+  if (project !== work || existsSync(work)) return false;
+  mkdirSync(work, { mode: 0o700 });
+  return true;
+}
+
+/**
  * How setup starts the desktop. In Terminal it is `clawdtime start`, panel
  * and all. For the app it is the service alone: the app opens the panel with
  * `clawdtime start --foreground` when setup ends, and owns it from then on.
+ * A start that fails says why with no path (`startProblem`).
  */
 export function desktopStarter(
   app: boolean,
   base: { env: Record<string, string | undefined>; home: string; root: string },
   start: typeof startCli = startCli,
+  aside: (line: string) => void = () => {},
 ) {
-  return (say: (line: string) => void, options: { tucked?: boolean } = {}) =>
-    start(options.tucked ? ["--tucked", "true"] : [], {
-      ...base,
-      print: (line) => say(line),
-      ...(app ? { panel: false } : {}),
-    });
+  return async (
+    say: (line: string) => void,
+    options: { tucked?: boolean } = {},
+  ) => {
+    if (restoreWorkFolder(base))
+      say(
+        "The folder that ClawdTime works in was gone. Setup made it again, empty.",
+      );
+    try {
+      await start(options.tucked ? ["--tucked", "true"] : [], {
+        ...base,
+        print: quiet(say, aside),
+        ...(app ? { panel: false } : {}),
+      });
+    } catch (error) {
+      throw startProblem(error);
+    }
+  };
 }
 
 /** Runs setup. The exit code: 0 ready, 2 not finished, 1 stopped, 3 no terminal. */
@@ -513,6 +588,8 @@ export async function onboardCli(
   let close = () => {};
   let stop = () => {};
   let log: (message: string) => void;
+  /** What a desktop start says that setup does not show: the app's log only. */
+  let aside: (line: string) => void = () => {};
   if (options.json) {
     // The app may be gone while setup ends what it started: a write to a
     // closed pipe then fails quietly and never ends setup early.
@@ -523,6 +600,7 @@ export async function onboardCli(
     close = () => lines.close();
     stop = () => lines.cancel();
     log = (message) => stderr.write(`${message}\n`);
+    aside = log;
   } else {
     // A key is never read from a pipe: only from a terminal.
     const terminal: Terminal | null = stdin.isTTY
@@ -551,13 +629,23 @@ export async function onboardCli(
       root,
       app: options.app,
       command,
-      startDesktop: desktopStarter(options.app, { env, home, root }),
+      startDesktop: desktopStarter(
+        options.app,
+        { env, home, root },
+        startCli,
+        aside,
+      ),
       // Terminal setup opens the chat when it ends. The app opens it itself.
       ...(options.app
         ? {}
         : {
             openChat: (say: (line: string) => void) =>
-              startCli(["--chat"], { env, home, root, print: say }),
+              startCli(["--chat"], {
+                env,
+                home,
+                root,
+                print: quiet(say, aside),
+              }),
           }),
     });
   const engine = new OnboardEngine(
