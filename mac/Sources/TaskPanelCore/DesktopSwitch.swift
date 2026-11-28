@@ -42,7 +42,7 @@ public enum DesktopSurfaceScope {
 }
 
 /// Metadata only: a Quartz row has no screen pixels or window contents.
-public struct DesktopWindowEvidence {
+public struct DesktopWindowEvidence: Sendable {
   public let id: Int, pid: Int
   public let title: String?
   public let frame: CGRect
@@ -253,6 +253,71 @@ public enum DesktopWindowVisibility {
     }
     guard strips <= 1, covers.count <= coverLimit, hidden <= area * coverShare else { return nil }
     return .init(id: visible[index].id, covers: covers, front: index, unseen: unseen)
+  }
+}
+
+/// One row of the window list in front of a surface: its number, its app, its place and whether it shows.
+public struct DesktopFrontRow: Equatable, Sendable {
+  public let id: Int, pid: Int
+  public let frame: CGRect
+  public let shows: Bool
+  public init(id: Int, pid: Int, frame: CGRect, shows: Bool) { self.id = id; self.pid = pid; self.frame = frame; self.shows = shows }
+}
+
+/// What one read of the surface found in the window list alone: the app in front, its ordinary windows and those of
+/// other apps on the display, front to back, with ClawdTime's own left out, whether a menu of the app is open, and the
+/// windows above the ordinary ones. Accessibility has no part in it.
+public struct DesktopQuartzRead: Sendable {
+  public let pid: Int
+  public let rows: [DesktopWindowEvidence]
+  public let menuShown: Bool
+  public let floating: [DesktopCover]
+  public init(pid: Int, rows: [DesktopWindowEvidence], menuShown: Bool, floating: [DesktopCover] = []) {
+    self.pid = pid; self.rows = rows; self.menuShown = menuShown; self.floating = floating
+  }
+}
+
+/// What the window list held of a surface that Accessibility named: the app, the window number, its place as the
+/// window list gives it, every row in front of it, and whether a menu of the app was open.
+public struct DesktopQuartzAnchor: Equatable, Sendable {
+  public let pid: Int, windowID: Int
+  public let frame: CGRect
+  public let front: [DesktopFrontRow]
+  public let menuShown: Bool
+}
+
+/// Accessibility can fail for a moment on a screen that holds still: under an open menu, with a sheet or a new window
+/// on its way, or in Finder, the app names no focused window, or a window that the window list does not show in front.
+/// The read then has no surface, and the look or the input that rests on it was `stale_observation`, also with nothing
+/// changed. The window list does not depend on Accessibility. When it shows the window of the other read of the same
+/// look, or of the look that an input rests on, exactly as it was, that read stands for the same surface.
+public enum DesktopQuartzConfirmation {
+  /// The reasons of a read that come from Accessibility alone. Every other reason, such as another app in front or a
+  /// window list that could not be read, never stands for a surface.
+  public static let accessibilityReasons: Set<String> = [
+    "ax_focused_window_unavailable", "ax_quartz_window_mismatch", "ax_menu_without_window", "ax_title_unavailable",
+    "ax_frame_unavailable", "ax_minimized_or_unknown",
+  ]
+  /// The anchor of the window `windowID` of the app `pid` in `read`. Nil when another app is in front or the window
+  /// list does not show that window of that app.
+  public static func anchor(pid: Int, windowID: Int, read: DesktopQuartzRead) -> DesktopQuartzAnchor? {
+    guard read.pid == pid, let index = read.rows.firstIndex(where: { $0.id == windowID }), read.rows[index].pid == pid else { return nil }
+    let front = read.rows[..<index].map { row in
+      DesktopFrontRow(id: row.id, pid: row.pid, frame: row.frame,
+        shows: !(row.alpha.map { $0.isFinite && $0 >= 0 && $0 < DesktopWindowVisibility.unseenAlpha } ?? false))
+    }
+    return DesktopQuartzAnchor(pid: pid, windowID: windowID, frame: read.rows[index].frame, front: front, menuShown: read.menuShown)
+  }
+  /// The surface that a read stands for. A read with a surface of its own stands for that surface. A read that found
+  /// none for a reason in `accessibilityReasons` stands for `reference`, the surface of the other read, when its window
+  /// list gives `reference`'s anchor again: the same app in front, the same window number at the same place, the same
+  /// rows in front of it, and a menu of the app open or not as before. Else it stands for no surface.
+  public static func surface<Surface>(_ own: Surface?, reason: String, read: DesktopQuartzRead?, reference: Surface?,
+                                      anchor: DesktopQuartzAnchor?) -> Surface? {
+    if let own { return own }
+    guard accessibilityReasons.contains(reason), let read, let reference, let anchor,
+      Self.anchor(pid: anchor.pid, windowID: anchor.windowID, read: read) == anchor else { return nil }
+    return reference
   }
 }
 
