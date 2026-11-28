@@ -88,7 +88,7 @@ const strict =
  */
 function plainProblems(text: string): string[] {
   const problems: string[] = [];
-  if (/[–—]/.test(text)) problems.push("a dash");
+  if (/[\u2013\u2014]/.test(text)) problems.push("a dash");
   if (/(^|\s)(~|\.{0,2})\/[\w.-]+/.test(text)) problems.push("a path");
   if (/https?:\/\/127\.0\.0\.1|localhost/.test(text))
     problems.push("a local address");
