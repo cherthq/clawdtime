@@ -682,12 +682,24 @@ export function macPorts(input: {
           if (before === null) await started.remember(app);
         }
       },
-      // Only the service that setup started, checked by its process.
+      // Only the service that setup started, checked by its process. The
+      // panels of its desktop end with it: a mascot with no service behind
+      // it would wait for a service that never comes.
       stop: async () => {
         const record = await started.live();
         if (!record) return;
         await stopDesktopService(system, { pid: record.pid });
         started.forget();
+        const folder = desktopStateFolder(system);
+        if (!folder) return;
+        for (const pid of await panelProcesses(
+          join(folder, "desktop-panel.json"),
+        ))
+          try {
+            process.kill(pid, "SIGTERM");
+          } catch {
+            // It ended by itself.
+          }
       },
       setupStarted: async () => {
         const record = await started.live();
