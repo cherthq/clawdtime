@@ -162,12 +162,62 @@ final class OwnerInputTests: XCTestCase {
     XCTAssertFalse(watch.saw(at: 5.5, mark: 0, hidIdle: 0.1))
     XCTAssertFalse(watch.sawKeys(at: 5.5, keyIdle: 0.2))
     XCTAssertFalse(watch.acted)
-    // Input after the read counts.
-    XCTAssertTrue(watch.saw(at: 5.6))
+    // The read can come before the person lets go: the mouse button or the Return key comes up after it. A release
+    // follows a press and says nothing new. The hand then leaves the mouse: a move in the half second after the read.
+    XCTAssertFalse(watch.saw(at: 5.5, mark: 0, hidIdle: 0, kind: .release), "the key-up of Return")
+    XCTAssertFalse(watch.saw(at: 5.6, mark: 0, hidIdle: 0, kind: .move), "the hand leaves the mouse")
+    XCTAssertFalse(watch.acted, "quit_app goes")
+    // A press after the read counts at once.
+    XCTAssertTrue(watch.saw(at: 5.7, mark: 0, hidIdle: 0, kind: .press))
     XCTAssertTrue(watch.acted)
     // And a look is needed again: input after the resume holds the next input until the first look after it.
     watch.begin(at: 7, input: true)
     XCTAssertTrue(watch.acted)
+    // A move more than half a second after the read counts.
+    var later = HandsOwnerWatch()
+    later.listen(at: 0)
+    later.paused(at: 2)
+    later.answeredHere(at: 5.4)
+    later.resumed(at: 5.45)
+    later.begin(at: 5.46, input: true)
+    XCTAssertTrue(later.saw(at: 6.0, mark: 0, hidIdle: 0, kind: .move))
+    // After an answer by a call or by iMessage the moves at this Mac count at once.
+    var remote = HandsOwnerWatch()
+    remote.listen(at: 0)
+    remote.paused(at: 2)
+    remote.resumed(at: 5.45)
+    remote.begin(at: 5.46, input: true)
+    XCTAssertTrue(remote.saw(at: 5.6, mark: 0, hidIdle: 0, kind: .move))
+  }
+
+  /// A key, a button or a modifier that comes up follows a press. Only presses, moves, drags and turns of the wheel
+  /// are the person's input.
+  func testReleasesNeverCount() {
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    watch.begin(at: 1, input: true)
+    XCTAssertFalse(watch.saw(at: 1.5, mark: 0, hidIdle: 0, kind: .release))
+    XCTAssertFalse(watch.acted)
+    watch.begin(at: 2, input: true)
+    XCTAssertFalse(watch.acted, "a release holds no later input either")
+    // The kinds, by the raw type of the event, its key and its flags.
+    let command: UInt64 = 0x100000, shift: UInt64 = 0x20000
+    XCTAssertEqual(HandsOwnerWatch.InputKind(type: 10, keyCode: 0, flags: 0), .press, "key down")
+    XCTAssertEqual(HandsOwnerWatch.InputKind(type: 11, keyCode: 36, flags: 0), .release, "key up")
+    for down: UInt32 in [1, 3, 25] { XCTAssertEqual(HandsOwnerWatch.InputKind(type: down, keyCode: -1, flags: 0), .press, "button \(down)") }
+    for up: UInt32 in [2, 4, 26] { XCTAssertEqual(HandsOwnerWatch.InputKind(type: up, keyCode: -1, flags: 0), .release, "button up \(up)") }
+    XCTAssertEqual(HandsOwnerWatch.InputKind(type: 5, keyCode: -1, flags: 0), .move, "pointer move")
+    for drag: UInt32 in [6, 7, 27] { XCTAssertEqual(HandsOwnerWatch.InputKind(type: drag, keyCode: -1, flags: 0), .press, "drag \(drag)") }
+    XCTAssertEqual(HandsOwnerWatch.InputKind(type: 22, keyCode: -1, flags: 0), .press, "wheel")
+    // A modifier: its flag is in the flags while it is down.
+    XCTAssertEqual(HandsOwnerWatch.InputKind(type: 12, keyCode: 55, flags: command), .press, "command down")
+    XCTAssertEqual(HandsOwnerWatch.InputKind(type: 12, keyCode: 55, flags: 0), .release, "command up")
+    XCTAssertEqual(HandsOwnerWatch.InputKind(type: 12, keyCode: 60, flags: command), .release, "right shift up, command still down")
+    XCTAssertEqual(HandsOwnerWatch.InputKind(type: 12, keyCode: 56, flags: shift | command), .press, "shift down")
+    // Caps Lock, and a key that is not known, count as a press: a doubt counts for the person.
+    XCTAssertEqual(HandsOwnerWatch.InputKind(type: 12, keyCode: 57, flags: 0), .press)
+    XCTAssertEqual(HandsOwnerWatch.InputKind(type: 12, keyCode: 200, flags: 0), .press)
+    XCTAssertEqual(HandsOwnerWatch.InputKind(type: 99, keyCode: -1, flags: 0), .press)
   }
 
   func testANewRunForgetsTheRequestUpToTheReadAlsoWithNoLook() {

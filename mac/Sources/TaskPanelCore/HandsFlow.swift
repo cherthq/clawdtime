@@ -140,6 +140,8 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   private var pausedAt: Double?
   /// When the person last sent words or a decision from the chat of this Mac (`answeredHere`).
   private var answerHere: Double?
+  /// A move of the pointer up to this time does not count (`moveGrace`).
+  private var movesIgnoredUntil: Double?
   /// The person's input at or before this time never counts: the read of a new run or of a resume (`resumed`). No
   /// slack: the person was asking or answering up to then.
   private var forgiven: Double?
@@ -158,12 +160,50 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   /// The tap began to listen at `time`. It did not see the input before then.
   public mutating func listen(at time: Double) { from = max(from ?? time, time) }
   /// The tap saw an event at `time`. `mark` is the user data of its source. `hidIdle` is the time in seconds since
-  /// a device of the Mac last gave input, read just before `time`. An event of the hands counts for nothing. Any
-  /// other event is input of the person at `time - hidIdle`, whatever the hands posted just before it. An idle time
-  /// that cannot be read gives `time`. True when the event counted as the person's input for this command.
-  @discardableResult public mutating func saw(at time: Double, mark: Int64, hidIdle: Double) -> Bool {
-    guard mark != Self.handsMark else { return false }
-    return saw(at: time - (hidIdle.isFinite && hidIdle > 0 ? hidIdle : 0))
+  /// a device of the Mac last gave input, read just before `time`. `kind`: what the event is (`InputKind`). An event
+  /// of the hands counts for nothing, and a release never counts. Any other event is input of the person at
+  /// `time - hidIdle`, whatever the hands posted just before it, except a move in `moveGrace` after the read of a
+  /// resume that the person answered in the chat of this Mac. An idle time that cannot be read gives `time`. True when
+  /// the event counted as the person's input for this command.
+  /// What an event of the tap is for the person's input.
+  public enum InputKind: Equatable, Sendable {
+    /// A key or a button goes down, a modifier goes down, the wheel turns, or the pointer moves with a button down.
+    case press
+    /// The pointer moves with no button down.
+    case move
+    /// A key, a button or a modifier comes up. It follows a press and says nothing new: it never counts.
+    case release
+    /// `type`: the raw value of the `CGEventType`. `keyCode` and `flags`: the key and the modifier flags of the
+    /// event, for a change of the modifiers. A type or a modifier that is not known is a press: a doubt counts for the
+    /// person.
+    public init(type: UInt32, keyCode: Int64, flags: UInt64) {
+      switch type {
+      case 2, 4, 11, 26: self = .release
+      case 5: self = .move
+      case 12:
+        // The flag of the modifier is in the flags while the modifier is down. Caps Lock locks: it is a press.
+        let flag: UInt64?
+        switch keyCode {
+        case 54, 55: flag = 0x100000 // Command
+        case 56, 60: flag = 0x20000 // Shift
+        case 58, 61: flag = 0x80000 // Option
+        case 59, 62: flag = 0x40000 // Control
+        case 63: flag = 0x800000 // Function
+        default: flag = nil
+        }
+        self = flag.map { flags & $0 == 0 } == true ? .release : .press
+      default: self = .press
+      }
+    }
+  }
+  /// Seconds after the read of a resume that the person answered in the chat of this Mac in which a move of the
+  /// pointer with no button down does not count: the hand leaves the mouse after the answer.
+  public static let moveGrace = 0.5
+  @discardableResult public mutating func saw(at time: Double, mark: Int64, hidIdle: Double, kind: InputKind = .press) -> Bool {
+    guard mark != Self.handsMark, kind != .release else { return false }
+    let device = time - (hidIdle.isFinite && hidIdle > 0 ? hidIdle : 0)
+    if kind == .move, let movesIgnoredUntil, device <= movesIgnoredUntil { return false }
+    return saw(at: device)
   }
   /// A device gave input at `time`: the person moved the mouse or pressed a key. True when it counts for this command.
   @discardableResult public mutating func saw(at time: Double) -> Bool {
@@ -220,13 +260,15 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   }
   /// The hands read at `time` that the run waited for the person and goes on now (`HandsRunWatch`). When the person
   /// answered in the chat of this Mac after the pause began (`answeredHere`), their input up to then was the answer:
-  /// it no longer counts. An answer by a call or by iMessage forgives nothing here. Input after the read counts until
-  /// the next look of the screen.
+  /// it no longer counts, and a move of the pointer in `moveGrace` after the read does not count either. An answer by
+  /// a call or by iMessage forgives nothing here. Input after the read counts until the next look of the screen.
   public mutating func resumed(at time: Double) {
     starting = true; answered = true
     let here = pausedAt.map { (answerHere ?? -.infinity) >= $0 } ?? false
     pausedAt = nil; answerHere = nil
-    if here { forgive(upTo: time) }
+    guard here, time.isFinite else { return }
+    forgive(upTo: time)
+    movesIgnoredUntil = time + Self.moveGrace
   }
   /// The run goes on after a pause that ended by itself with the owner's trust: nobody answered, and the person may
   /// still use the Mac. The input up to now still counts. The next look forgives only the input before its start.

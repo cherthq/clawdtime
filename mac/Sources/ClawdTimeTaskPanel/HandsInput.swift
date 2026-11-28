@@ -18,13 +18,15 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   if let input {
     let mark = event.getIntegerValueField(.eventSourceUserData)
     let isKey = type == .keyDown || type == .keyUp
-    let keyCode = isKey ? event.getIntegerValueField(.keyboardEventKeycode) : -1
+    // A change of the modifiers carries the key of the modifier too: its flags tell a press from a release.
+    let keyCode = isKey || type == .flagsChanged ? event.getIntegerValueField(.keyboardEventKeycode) : -1
+    let kind = HandsOwnerWatch.InputKind(type: type.rawValue, keyCode: keyCode, flags: event.flags.rawValue)
     let repeated = isKey && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
     // The source of the event is read only for the trace of the hands, and only when it is on.
     let traced = HandsInput.tracing && mark != HandsOwnerWatch.handsMark
     let pid = traced ? event.getIntegerValueField(.eventSourceUnixProcessID) : 0
     let state = traced ? event.getIntegerValueField(.eventSourceStateID) : 0
-    MainActor.assumeIsolated { input.saw(type, mark: mark, keyCode: keyCode, repeated: repeated, pid: pid, state: state) }
+    MainActor.assumeIsolated { input.saw(type, kind: kind, mark: mark, keyCode: keyCode, repeated: repeated, pid: pid, state: state) }
   }
   return Unmanaged.passUnretained(event)
 }
@@ -546,7 +548,9 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
   }
   /// `pid` and `state` are the process and the state id of the event's source. They are read only for the trace.
-  fileprivate func saw(_ type: CGEventType, mark: Int64, keyCode: Int64, repeated: Bool, pid: Int64, state: Int64) {
+  /// `kind`: a press, a move or a release (`HandsOwnerWatch.InputKind`). A release never counts.
+  fileprivate func saw(_ type: CGEventType, kind: HandsOwnerWatch.InputKind, mark: Int64, keyCode: Int64, repeated: Bool,
+                       pid: Int64, state: Int64) {
     // An event with the mark is the hands' own.
     guard mark != Self.mark else { return }
     // macOS also makes events with no mark, for example when a window of ClawdTime moves or an app comes to the
@@ -554,7 +558,7 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     // read before the clock, so that real input never gets a time before the one when the device gave it.
     let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: Self.anyInput)
     let time = now
-    let counted = owner.saw(at: time, mark: mark, hidIdle: idle)
+    let counted = owner.saw(at: time, mark: mark, hidIdle: idle, kind: kind)
     if let trace {
       // The type number and the source only: never the key, the character or the place.
       trace.event(type: Int(type.rawValue), pid: pid, sourceState: state, hidIdle: idle,
