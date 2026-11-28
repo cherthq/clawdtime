@@ -89,6 +89,9 @@ import TaskPanelCore
   private var keyboardHeld = false
   /// The command that runs now sends keys (`HandCommand.sendsKeys`): any guard holds it back.
   private var sendsKeys = false
+  /// The guard of the keyboard counts in the checks during the command that runs now (`HandsGate.guardCounts`). A
+  /// transition reads it at its start only.
+  private var guardCounts = true
   /// The last guarded keyboard of this command: its state, and the name and bundle identifier of the app that guards it.
   private var heldGuard: (state: KeyboardGuard, name: String?, bundleID: String?)?
   /// The guard of the last refusal of this command, when a guarded keyboard refused it. It goes out with the result.
@@ -116,7 +119,8 @@ import TaskPanelCore
     input.onEscapeHold = { [weak self] in self?.stopByPerson() }
     input.mayContinue = { [weak self] in
       guard let self else { return false }
-      return !self.stop.stopped && self.sessionOpen && self.input.watching && !self.input.personActed && !self.keyboardHidden()
+      return !self.stop.stopped && self.sessionOpen && self.input.watching && !self.input.personActed
+        && !(self.guardCounts && self.keyboardHidden())
         && AXIsProcessTrusted() && CGPreflightScreenCaptureAccess() && self.desktop.inputGenerationCurrent
     }
     input.beforeInput = { [weak self] in
@@ -334,7 +338,7 @@ import TaskPanelCore
 
   private func performCommand(_ pending: HandsNext.Pending) async -> HandResult {
     let seq = pending.seq, command = pending.command
-    heldGuard = nil; guardRefusal = nil
+    heldGuard = nil; guardRefusal = nil; guardCounts = true
     // What this command costs counts from zero, also when it ends before it begins.
     observer.spent = HandsCost(); glided = nil
     remoteCheckAt = nil
@@ -372,6 +376,14 @@ import TaskPanelCore
     // While an app guards the keyboard, the tap sees none of the person's keys, Escape held among them. No key goes
     // then, and no input of any kind goes while the keys go to that app. The worker says which app guards it.
     if mutates, keyboardHidden() { _ = refuse(.refused, .keyboardHidden, at: "before_command"); return heldForKeyboard(seq) }
+    // A transition (open_app, open_url, quit_app, a desktop switch) passes here all the checks that do not depend on
+    // its own progress, before anything is said, shown or sent: a refusal is then clean. During it the app that comes
+    // forward moves the keyboard, so the guard no longer counts (`HandsGate.guardCounts`).
+    if command.isTransition {
+      guard sessionOpen else { return .failure(seq, refuse(.refused, .sessionClosed, at: "before_command")) }
+      guard input.watching else { return .failure(seq, refuse(.refused, .notWatching, at: "before_command")) }
+    }
+    guardCounts = HandsGate.guardCounts(command, begun: true)
     presentation.begin(seq)
     let outcome = await act(command, sequence: seq, label: pending.label, accessibility: accessibility)
     // Without the tap nobody listened, so nothing is said about the person.
@@ -568,7 +580,8 @@ import TaskPanelCore
     guard CGPreflightScreenCaptureAccess() else { return refuse(.noScreenRecording, .noScreenRecording, at: "last_check") }
     // Stop at this Mac, the person's own input and a keyboard that macOS guards need no read of the service.
     if let refusal = HandsGate.check(stopped: stop.stopped, watching: input.watching, personActed: input.personActed,
-                                     keyboardHidden: keyboardHidden(), run: .init(active: true, goal: "", step: 0, state: "running")) {
+                                     keyboardHidden: guardCounts && keyboardHidden(),
+                                     run: .init(active: true, goal: "", step: 0, state: "running")) {
       return refuse(refusal.error, refusal.check, at: "last_check")
     }
     // Coalesce redundant loopback service polls within 80 ms inside the same command.
@@ -580,7 +593,7 @@ import TaskPanelCore
     guard AXIsProcessTrusted() else { remoteCheckAt = nil; return refuse(.noAccessibility, .noAccessibility, at: "service_check") }
     guard CGPreflightScreenCaptureAccess() else { remoteCheckAt = nil; return refuse(.noScreenRecording, .noScreenRecording, at: "service_check") }
     let refusal = HandsGate.check(stopped: stop.stopped || Task.isCancelled, watching: input.watching, personActed: input.personActed,
-                                  keyboardHidden: keyboardHidden(), run: now?.run)
+                                  keyboardHidden: guardCounts && keyboardHidden(), run: now?.run)
     remoteCheckAt = refusal == nil ? Date() : nil
     return refusal.map { refuse($0.error, $0.check, at: "service_check") }
   }

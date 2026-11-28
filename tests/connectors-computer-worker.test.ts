@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import jpeg from "jpeg-js";
 import { afterEach, describe, expect, it } from "vitest";
+import { transitionUnknownText } from "../connectors/computer/desktop.js";
 import { ComputerJournal } from "../connectors/computer/journal.js";
 import { BrowserInputUnknown } from "../connectors/computer/own-browser.js";
 import {
@@ -1147,6 +1148,91 @@ describe("an app guards the keyboard", () => {
     expect(said.at(-1)).toBe(
       "Example Browser guards the keyboard for a password field. Click outside that field in Example Browser, then ask me again.",
     );
+  });
+  it("ends a transition that the hands held back before it began as blocked, not as an unknown result, so the next request runs", async () => {
+    const text =
+      "Example Browser guards the keyboard for a password field. Click outside that field in Example Browser, then ask me again.";
+    // A desktop switch needs a look with the number of the desktop.
+    const screen = observation([element(1, { title: "Save" })], {
+      surfaceEpoch: 1,
+    });
+    const cases: {
+      kind: HandCommand["kind"];
+      script: Script;
+      start: (worker: ComputerWorker) => Promise<unknown>;
+    }[] = [
+      {
+        kind: "open_app",
+        script: [{ kind: "open_app", name: "Calculator" }, done, done],
+        start: (worker) => worker.submit("r1", "Open the Calculator app"),
+      },
+      {
+        kind: "open_app",
+        script: [done],
+        start: (worker) =>
+          worker.submitRead("r1", "Open the Calculator app", {
+            kind: "app",
+            name: "Calculator",
+          }),
+      },
+      {
+        kind: "open_url",
+        script: [{ kind: "open_url", url: "https://shop.example" }, done, done],
+        start: (worker) => worker.submit("r1", "Open shop.example"),
+      },
+      {
+        kind: "quit_app",
+        script: [{ kind: "quit_app", name: "Calculator" }, done, done],
+        start: (worker) => worker.submit("r1", "Quit Calculator"),
+      },
+      {
+        kind: "switch_desktop",
+        script: [done],
+        start: (worker) =>
+          worker.submitRead("r1", "Switch one desktop left", {
+            kind: "desktop",
+            direction: "left",
+          }),
+      },
+      {
+        kind: "switch_previous_app",
+        script: [done],
+        start: (worker) =>
+          worker.submitRead("r1", "Go back to the previous app", {
+            kind: "previous_app",
+          }),
+      },
+    ];
+    for (const { kind, script, start } of cases) {
+      const { worker, hands, journal, said } = setup(script, {
+        screens: [screen],
+      });
+      // The panel checks the guard at the start of the command: nothing went
+      // out, and the result is a plain refusal with the keyboard header.
+      guarded(hands, { kind: "front", holder: "Example Browser" }, kind);
+      await start(worker);
+      await worker.idle();
+      expect(worker.snapshot(), kind).toMatchObject({
+        state: "blocked",
+        message: text,
+      });
+      expect(said.at(-1), kind).toBe(text);
+      expect(said.join("\n"), kind).not.toContain(transitionUnknownText);
+      expect(journal.unresolved(), kind).toBeNull();
+      expect(journal.get("r1")?.reason, kind).toBe("keyboard_guarded");
+      // The command went once, and was never sent again.
+      expect(
+        hands.commands.filter((sent) => sent.kind === kind),
+        kind,
+      ).toHaveLength(1);
+      // The next request is not held for an unknown result on the screen.
+      hands.answer = () => undefined;
+      const next = await worker.submit("r2", "What is in front?");
+      expect(next.message, kind).not.toMatch(/unknown result/);
+      await worker.idle();
+      expect(worker.snapshot().state, kind).toBe("completed");
+      worker.stop();
+    }
   });
   it("says macOS when the app cannot be told, and ClawdTime for its own field", async () => {
     const unknown = setup([click, done]);

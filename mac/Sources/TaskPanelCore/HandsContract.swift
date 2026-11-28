@@ -210,6 +210,14 @@ public enum HandCommand: Equatable, Sendable {
     case .observe, .move, .click, .drag, .scroll, .openApp, .openURL, .quitApp, .wait, .zoom: return false
     }
   }
+  /// The command brings an app, a web address or a desktop forward, or quits an app. Its own progress moves the
+  /// keyboard to another app (`HandsGate.guardCounts`).
+  public var isTransition: Bool {
+    switch self {
+    case .openApp, .openURL, .quitApp, .switchDesktop, .switchPreviousApp: return true
+    case .observe, .move, .click, .drag, .scroll, .type, .key, .wait, .zoom: return false
+    }
+  }
   /// The command sends input or reads the Accessibility tree.
   public var needsAccessibility: Bool {
     switch self {

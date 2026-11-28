@@ -140,6 +140,36 @@ final class KeyboardGuardTests: XCTestCase {
     for command in other { XCTAssertFalse(command.sendsKeys, command.kind) }
   }
 
+  // MARK: a transition
+
+  private let transitions: [HandCommand] = [.openApp(name: "Calculator"), .openApp(name: "Calculator", window: "Main"),
+                                            .openURL(url: "https://shop.example"), .quitApp(name: "Calculator"),
+                                            .switchDesktop(direction: .left), .switchPreviousApp]
+  private let inputs: [HandCommand] = [.move(x: 1, y: 1), .click(x: 1, y: 1, button: .left, count: 1),
+                                       .drag(fromX: 1, fromY: 1, toX: 2, toY: 2), .scroll(x: 1, y: 1, dx: 0, dy: 2),
+                                       .type(text: "a"), .key(combo: "cmd+v"), .observe(image: true, elements: true),
+                                       .wait(ms: 10), .zoom(x: 0, y: 0, w: 10, h: 10, width: 10, height: 10)]
+
+  func testTheCommandsThatAreTransitions() {
+    for command in transitions { XCTAssertTrue(command.isTransition, command.kind) }
+    for command in inputs { XCTAssertFalse(command.isTransition, command.kind) }
+  }
+
+  func testATransitionReadsTheGuardOfTheKeyboardAtItsStartOnly() {
+    // The Mac of the second report: Calculator came forward with no focused element in the middle of open_app, and
+    // the guard that the hands read then made the result unknown. The guard holds a transition back at its start,
+    // where a refusal is clean and nothing is done. During it the app that comes forward moves the keyboard.
+    for command in transitions {
+      XCTAssertTrue(HandsGate.guardCounts(command, begun: false), command.kind)
+      XCTAssertFalse(HandsGate.guardCounts(command, begun: true), command.kind)
+    }
+    // Every other command reads the guard before each event, at its start and during it.
+    for command in inputs {
+      XCTAssertTrue(HandsGate.guardCounts(command, begun: false), command.kind)
+      XCTAssertTrue(HandsGate.guardCounts(command, begun: true), command.kind)
+    }
+  }
+
   // MARK: the holder in the IORegistry
 
   func testTheHolderIsReadFromTheEntryOfThisConsoleSession() {

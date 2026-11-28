@@ -62,6 +62,14 @@ public enum HandsGate {
     // Only a request that runs may act. One that ended or waits for the person sends nothing.
     return run.active && run.state == "running" ? nil : (.runNotRunning, .refused)
   }
+  /// The guard of the keyboard counts in a check of `command` (`keyboardHidden`). `begun`: the command passed the
+  /// checks at its start (`before_command`). A transition (`HandCommand.isTransition`) reads the guard at its start
+  /// only. There a refusal is clean: nothing was said, shown or sent, and the worker names the app. During it, the
+  /// app that comes forward moves the keyboard, and it can be the app that guards it. A refusal then would leave a
+  /// result that is not known. Keys still never go while any app guards the keyboard: the shortcut of a desktop
+  /// switch reads the guard again right before it goes (`HandsInput.keysGuarded`). Every other command reads the
+  /// guard before each event.
+  public static func guardCounts(_ command: HandCommand, begun: Bool) -> Bool { !(begun && command.isTransition) }
   /// The result says that the person took the Mac: the worker then pauses and asks. Without the tap nobody
   /// listened, so nothing is said about the person.
   public static func interrupted(watching: Bool, personActed: Bool, keyboardHidden: Bool) -> Bool {
