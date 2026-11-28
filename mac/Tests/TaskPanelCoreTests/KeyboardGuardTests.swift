@@ -72,6 +72,43 @@ final class KeyboardGuardTests: XCTestCase {
     XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: terminal, focused: .init(pid: 0, bundleID: nil), ownPID: own), .unknown)
   }
 
+  func testWithNoFocusedElementTheFocusedAppDecides() {
+    // The Mac of the second report: a terminal in front shows no focused element, and a browser in the background
+    // keeps the guard. The app that has the keyboard focus is the terminal: the guard leaked.
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: terminal, focused: nil, focusedApp: terminal,
+                                       ownPID: own), .leaked)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: terminal, focused: .init(pid: 0, bundleID: nil),
+                                       focusedApp: terminal, ownPID: own), .leaked)
+    // A panel that does not come to the front has the keyboard focus, and it guards the keyboard.
+    let panel = KeyboardGuard.App(pid: 520, bundleID: "com.example.QuickPanel")
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: panel, front: terminal, focused: nil, focusedApp: panel, ownPID: own), .front)
+    // A helper of the focused app counts as that app.
+    let helper = KeyboardGuard.App(pid: 521, bundleID: "com.example.QuickPanel.helper")
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: helper, front: terminal, focused: nil, focusedApp: panel, ownPID: own), .front)
+  }
+
+  func testTheHolderThatIsTheFocusedElementOrTheFocusedAppHoldsTheHands() {
+    let panel = KeyboardGuard.App(pid: 520, bundleID: "com.example.QuickPanel")
+    // The focused element is in the panel, and the focused app is the terminal: the holder is the panel.
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: panel, front: browser, focused: panel, focusedApp: terminal,
+                                       ownPID: own), .front)
+    // The focused element is in the terminal, and the focused app is the panel: the holder is the panel.
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: panel, front: browser, focused: terminal, focusedApp: panel,
+                                       ownPID: own), .front)
+    // The holder is neither of them, nor the app in front: a leak.
+    let other = KeyboardGuard.App(pid: 600, bundleID: "com.example.Vault")
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: other, front: browser, focused: terminal, focusedApp: panel,
+                                       ownPID: own), .leaked)
+  }
+
+  func testWithNeitherAFocusedElementNorAFocusedAppTheGuardIsUnknown() {
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: terminal, focused: nil, focusedApp: nil, ownPID: own), .unknown)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: terminal, focused: nil,
+                                       focusedApp: .init(pid: 0, bundleID: nil), ownPID: own), .unknown)
+    // A focused app does not stand for an app in front that cannot be told.
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: nil, focused: nil, focusedApp: terminal, ownPID: own), .unknown)
+  }
+
   func testOnlyAHolderAwayFromTheFrontAndTheFocusIsALeak() {
     XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: terminal, focused: terminal, ownPID: own), .leaked)
     // The front and the focus are in two apps, and the holder is in neither.

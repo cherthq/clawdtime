@@ -6,8 +6,9 @@ import Foundation
 /// (`holdsBack(keys:)`). For other input, where the keys go decides:
 ///
 /// - `front`, `own`, `unknown`: the keys go to the app that guards them. That is the app in front, the app of the
-///   focused element (a panel that does not come to the front, or a password prompt of the system), a helper of one of
-///   them, ClawdTime itself, or an app that cannot be told. The keyboard is guarded: no input goes, and the worker asks.
+///   focused element (a panel that does not come to the front, or a password prompt of the system), the focused app,
+///   a helper of one of them, ClawdTime itself, or an app that cannot be told. The keyboard is guarded: no input
+///   goes, and the worker asks.
 /// - `leaked`: an app away from the front and the focus keeps the guard on, for example after its password field
 ///   closed. The keys go to the focused element, not to the holder. The tap still sees the mouse, and the HID system
 ///   still tells when a key went down (`HandsOwnerWatch.sawKeys`), so other input goes on.
@@ -33,17 +34,22 @@ public enum KeyboardGuard: String, CaseIterable, Sendable {
   }
 
   /// `secureInput`: macOS guards the keyboard now. `holder`: the app that guards it, nil when it cannot be told.
-  /// `front`: the app in front. `focused`: the app of the element that has the keyboard, system wide. Each is nil when
-  /// it cannot be told. `ownPID`: the process of ClawdTime. A doubt counts as a guarded keyboard: a leak needs a holder
-  /// that is known, is not ClawdTime, and is neither the app in front nor the app of the focused element.
-  public static func state(secureInput: Bool, holder: App?, front: App?, focused: App?, ownPID: Int32) -> KeyboardGuard {
+  /// `front`: the app in front. `focused`: the app of the element that has the keyboard, system wide. `focusedApp`:
+  /// the app that has the keyboard focus, system wide, also a panel that does not come to the front. Many apps, such
+  /// as a terminal or a game, show no focused element: the focused app then tells where the keys go. Each is nil when
+  /// it cannot be told. `ownPID`: the process of ClawdTime. A doubt counts as a guarded keyboard. A leak needs a known
+  /// holder that is not ClawdTime and not the app in front, and at least one known focus (`focused` or `focusedApp`).
+  /// The holder is not the app of a known focus.
+  public static func state(secureInput: Bool, holder: App?, front: App?, focused: App?, focusedApp: App? = nil,
+                           ownPID: Int32) -> KeyboardGuard {
     guard secureInput else { return .off }
     guard let holder, holder.pid > 0 else { return .unknown }
     if holder.pid == ownPID { return .own }
     guard let front, front.pid > 0 else { return .unknown }
     if holds(holder, front) { return .front }
-    guard let focused, focused.pid > 0 else { return .unknown }
-    if holds(holder, focused) { return .front }
+    let focus = [focused, focusedApp].compactMap { $0 }.filter { $0.pid > 0 }
+    guard !focus.isEmpty else { return .unknown }
+    if focus.contains(where: { holds(holder, $0) }) { return .front }
     return .leaked
   }
   /// `holder` is `app`: the same process, or a helper of it by the bundle identifier.

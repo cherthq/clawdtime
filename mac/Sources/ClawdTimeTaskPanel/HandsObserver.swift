@@ -329,15 +329,20 @@ enum HandsTree {
     return (frame, secure)
   }
 
-  /// The process of the element that has the keyboard, system wide. It can be a panel that does not come to the
-  /// front, or a password prompt of the system. Nil when the tree does not say.
-  static func focusPID() -> pid_t? {
+  /// Where the keys go, system wide. `element`: the process of the element that has the keyboard. It can be a panel
+  /// that does not come to the front, or a password prompt of the system. `app`: the process of the app that has the
+  /// keyboard focus. A terminal, a game or a view of its own shows no focused element, and the focused app still tells
+  /// where the keys go. Each is nil when the tree does not say.
+  static func focusPIDs() -> (element: pid_t?, app: pid_t?) {
     let system = AXUIElementCreateSystemWide()
     AXUIElementSetMessagingTimeout(system, 0.3)
-    guard let focused = element(one(system, kAXFocusedUIElementAttribute)) else { return nil }
-    var pid: pid_t = 0
-    guard AXUIElementGetPid(focused, &pid) == .success, pid > 0 else { return nil }
-    return pid
+    func pid(_ attribute: String) -> pid_t? {
+      guard let node = element(one(system, attribute)) else { return nil }
+      var pid: pid_t = 0
+      guard AXUIElementGetPid(node, &pid) == .success, pid > 0 else { return nil }
+      return pid
+    }
+    return (pid(kAXFocusedUIElementAttribute), pid(kAXFocusedApplicationAttribute))
   }
 
   /// Whether the element that has the keyboard is a password field. Nil when the tree does not say.
