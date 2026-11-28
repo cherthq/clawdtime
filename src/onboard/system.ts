@@ -644,6 +644,8 @@ export function macPorts(input: {
   ) => Promise<void>;
   /** Opens the chat of the running desktop with the keys. Terminal setup only. */
   openChat?: (log: (message: string) => void) => Promise<void>;
+  /** Lets the chat use the provider of a key that setup has (OnboardPorts.chatFollows). */
+  chatFollows?: OnboardPorts["chatFollows"];
   request?: typeof fetch;
 }): OnboardPorts {
   const request = input.request ?? fetch;
@@ -777,6 +779,7 @@ export function macPorts(input: {
       env: input.env,
     }),
     validateKey: (provider, key) => checkProviderKey(provider, key, request),
+    ...(input.chatFollows ? { chatFollows: input.chatFollows } : {}),
     request,
   };
 }

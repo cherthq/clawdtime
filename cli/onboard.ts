@@ -13,7 +13,10 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { chatModelSetup } from "../connectors/agents/chat-model.js";
 import { desktopStateFolder } from "../connectors/agents/desktop-chat.js";
+import { stateRoot } from "../connectors/agents/hooks.js";
+import type { Provider } from "../connectors/computer/providers.js";
 import { readDesktopPrivateJSON } from "../src/control/task-desktop-config.js";
 import type { Readable, Writable } from "node:stream";
 import { isatty, ReadStream, WriteStream } from "node:tty";
@@ -31,6 +34,7 @@ import {
   packageVersion,
   startProblem,
 } from "../src/onboard/system.js";
+import { applyStoredSettings, settingsCli } from "./settings.js";
 import { checkoutRoot, defaultProjectName, startCli } from "./start.js";
 
 export const onboardHelp = `clawdtime onboard: set up ClawdTime on this Mac, then talk to it
@@ -567,6 +571,45 @@ export function desktopStarter(
   };
 }
 
+/**
+ * The chat's model after setup has a key of `provider`: when the chat's own
+ * model has no key (its default is of OpenAI) and the person chose no chat
+ * model, the chat uses the default model of `provider`, through
+ * `clawdtime settings set model.chat`. The service reads it at its next
+ * start. True when it changed the chat model.
+ */
+export function chatFollower(base: {
+  env: Record<string, string | undefined>;
+  home: string;
+}) {
+  return async (provider: Provider): Promise<boolean> => {
+    if (!provider.defaultModel) return false;
+    const root = stateRoot(base);
+    // What the service gets: the stored settings under the variables.
+    const service = { ...base.env };
+    applyStoredSettings(service, root);
+    if (service.CLAWDTIME_SUPERVISOR_MODEL?.trim()) return false;
+    if (chatModelSetup(service, root).ok) return false;
+    await settingsCli(
+      [
+        "set",
+        "model.chat",
+        `${provider.id}/${provider.defaultModel}`,
+        "--yes",
+        "--json",
+      ],
+      {
+        env: base.env,
+        home: base.home,
+        print: () => {},
+        // The chat model is no preference of the panel.
+        panel: { read: () => ({}), write: () => {}, changed: () => {} },
+      },
+    );
+    return true;
+  };
+}
+
 /** Runs setup. The exit code: 0 ready, 2 not finished, 1 stopped, 3 no terminal. */
 export async function onboardCli(
   args: string[],
@@ -635,6 +678,7 @@ export async function onboardCli(
         startCli,
         aside,
       ),
+      chatFollows: chatFollower({ env, home }),
       // Terminal setup opens the chat when it ends. The app opens it itself.
       ...(options.app
         ? {}

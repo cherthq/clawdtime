@@ -148,6 +148,13 @@ export interface OnboardPorts {
     start(instanceId: string): Promise<void>;
     stop(): Promise<void>;
   };
+  /**
+   * Lets the chat use `provider` when the chat's own model has no key and
+   * the person chose no chat model. The chat's default model is of OpenAI:
+   * with an Anthropic key alone, the chat could not answer. True when it
+   * changed the chat model. Optional.
+   */
+  chatFollows?(provider: Provider): Promise<boolean>;
   /** Checks a key with its provider. It never logs the key. */
   validateKey(
     provider: Provider,
@@ -856,14 +863,24 @@ export class OnboardEngine {
           this.unchecked?.id === provider.id
             ? `${provider.name} could not be reached to check it, so check the internet connection.`
             : null;
+        // The chat answers with the key that setup has, also when it is not
+        // the key of the chat's default provider.
+        let chat = "";
+        if (keyFrom && this.ports.chatFollows) {
+          await this.proceed();
+          if (await this.ports.chatFollows(provider).catch(() => false))
+            chat = ` The chat uses ${provider.name} too.`;
+        }
         this.step("model", "ready", {
-          detail: !keyFrom
-            ? `${provider.name} needs no key.`
-            : this.found?.id === provider.id
-              ? `ClawdTime found your ${provider.name} key in your shell settings. ${offline ?? "It checked the key."} It keeps the key in the protected key store.`
-              : keyFrom.kind === "environment"
-                ? `A key for ${provider.name} is set in ${keyFrom.name}.`
-                : `A key for ${provider.name} is in the protected key store.${offline ? ` ${offline}` : ""}`,
+          detail: `${
+            !keyFrom
+              ? `${provider.name} needs no key.`
+              : this.found?.id === provider.id
+                ? `ClawdTime found your ${provider.name} key in your shell settings. ${offline ?? "It checked the key."} It keeps the key in the protected key store.`
+                : keyFrom.kind === "environment"
+                  ? `A key for ${provider.name} is set in ${keyFrom.name}.`
+                  : `A key for ${provider.name} is in the protected key store.${offline ? ` ${offline}` : ""}`
+          }${chat}`,
         });
         return;
       }

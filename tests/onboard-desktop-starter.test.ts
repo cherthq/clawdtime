@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
@@ -10,7 +11,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { desktopStarter } from "../cli/onboard.js";
+import { chatFollower, desktopStarter } from "../cli/onboard.js";
+import { storeKey } from "../connectors/computer/keys.js";
+import { providerById } from "../connectors/computer/providers.js";
 import { DesktopStartError } from "../src/desktop-start.js";
 
 // Nothing here starts a desktop, a panel or a process: `start` is a stand-in.
@@ -139,5 +142,50 @@ describe("the desktop start of setup", () => {
       async () => {},
     )(() => {});
     expect(existsSync(chosen)).toBe(false);
+  });
+});
+
+describe("the chat model after setup stores a key", () => {
+  const anthropic = providerById("anthropic")!;
+  const openai = providerById("openai")!;
+  const setting = (person: string) => {
+    const file = join(person, ".local", "share", "clawdtime", "settings.json");
+    return existsSync(file)
+      ? JSON.parse(readFileSync(file, "utf8")).values["model.chat"]
+      : undefined;
+  };
+
+  it("follows an Anthropic key when the chat has no OpenAI key, once", async () => {
+    const person = home();
+    const root = join(person, ".local", "share", "clawdtime");
+    storeKey(root, anthropic, "sk-ant-made-up-key-for-the-chat-1");
+    const follows = chatFollower({ env: {}, home: person });
+    expect(await follows(anthropic)).toBe(true);
+    expect(setting(person)).toBe(`anthropic/${anthropic.defaultModel}`);
+    // Now the chat has a model it can use: nothing changes again.
+    expect(await follows(anthropic)).toBe(false);
+  });
+
+  it("changes nothing when the chat can use its own model, or the person chose one", async () => {
+    const person = home();
+    const root = join(person, ".local", "share", "clawdtime");
+    storeKey(root, openai, "sk-made-up-key-for-the-chat-1");
+    expect(await chatFollower({ env: {}, home: person })(openai)).toBe(false);
+    expect(setting(person)).toBeUndefined();
+
+    // A chat model in the environment is the person's choice.
+    const other = home();
+    storeKey(
+      join(other, ".local", "share", "clawdtime"),
+      anthropic,
+      "sk-ant-made-up-key-for-the-chat-2",
+    );
+    expect(
+      await chatFollower({
+        env: { CLAWDTIME_SUPERVISOR_MODEL: "gpt-5.4" },
+        home: other,
+      })(anthropic),
+    ).toBe(false);
+    expect(setting(other)).toBeUndefined();
   });
 });
