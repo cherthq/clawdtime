@@ -679,7 +679,8 @@ export interface ComputerWorkerOptions {
 }
 
 type Reply =
-  | { kind: "yes" }
+  /** `byTime`: nobody answered. A pause ended by itself with the owner's trust (`resumeDue`). */
+  | { kind: "yes"; byTime?: true }
   | { kind: "text"; text: string }
   /**
    * The person said something else for the request in place of an answer.
@@ -725,6 +726,12 @@ const sameSpeaker = (
 ) => started?.callId === said?.callId;
 interface Run {
   authority?: DesktopExecutionAuthority;
+  /**
+   * The last pause of the run ended by itself with the owner's trust, and
+   * nobody answered it (`resumeDue`). The panel then does not read the
+   * resume as the person's answer (`resumedByTime`).
+   */
+  resumedByTime?: boolean;
   /**
    * Keys that the planner gave to press after its last step (`then`), each
    * as its own step with no new turn. They go only while each step before
@@ -1420,10 +1427,11 @@ export class ComputerWorker implements DesktopExecutorPort {
       return false;
     run.question = null;
     run.state = "running";
+    run.resumedByTime = true;
     this.say(
       `No message came in ${Math.round(this.resumeMs / 1000)} seconds, so the task continues.`,
     );
-    question.settle({ kind: "yes" });
+    question.settle({ kind: "yes", byTime: true });
     return true;
   }
 
@@ -1510,6 +1518,17 @@ export class ComputerWorker implements DesktopExecutorPort {
       ...(status.guidance ? { guidance: status.guidance } : {}),
       ...(status.waiting ? { waiting: status.waiting } : {}),
     };
+  }
+  /**
+   * The request runs again after a pause that ended by itself with the
+   * owner's trust, and nobody answered it. The panel reads this with the run,
+   * so it does not forgive the person's input as an answer.
+   */
+  resumedByTime(): boolean {
+    const run = this.current;
+    return (
+      run !== null && run.state === "running" && run.resumedByTime === true
+    );
   }
   /** What the panel shows while it serves the hands. */
   run(): HandsNext["run"] {
@@ -1807,6 +1826,7 @@ export class ComputerWorker implements DesktopExecutorPort {
       const resume = () => {
         run.question = null;
         run.state = "running";
+        delete run.resumedByTime;
         question.settle({ kind: "yes" });
       };
       if (kind === "pause") {
@@ -2168,6 +2188,9 @@ export class ComputerWorker implements DesktopExecutorPort {
       if (this.current === run && reply.kind !== "over") {
         if (reply.kind === "text") this.taught(run, reply.text);
         run.state = "running";
+        // Only the clock ends a pause with no answer. Every other reply is the person's.
+        if (reply.kind === "yes" && reply.byTime) run.resumedByTime = true;
+        else delete run.resumedByTime;
         // The person took time to answer: the last look is old now.
         run.fresh = false;
         // The answer itself changes what is in front: the panel takes the

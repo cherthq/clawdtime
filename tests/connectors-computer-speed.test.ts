@@ -11,6 +11,7 @@ import {
   handsCostHeader,
   HandsTimeout,
   handsKeyboardHeader,
+  handsResumeHeader,
   handsWaitLimitMs,
   PanelHands,
   parseHandsCost,
@@ -478,6 +479,33 @@ describe("the route of the next command, held", () => {
     expect(Date.now() - began).toBeLessThan(1500);
     expect(read.command).toBeNull();
     expect(read.run.state).not.toBe("running");
+  });
+
+  it("says that the run went on by itself after a pause, and only then", async () => {
+    const answers: string[] = [];
+    let resumed = false;
+    const port = {
+      ...offComputerPort("Off."),
+      next: () => ({
+        version: 1 as const,
+        command: null,
+        run: { active: true, goal: "Save the note", step: 1, state: "running" },
+      }),
+      resumedByTime: () => resumed,
+    };
+    const get = routes(port);
+    for (const value of [false, true, false]) {
+      resumed = value;
+      const answer = await get("/desktop/hands/next?after=0");
+      answers.push(String(answer.headers.get(handsResumeHeader)));
+    }
+    expect(handsResumeHeader).toBe("x-clawdtime-hands-resume");
+    expect(answers).toEqual(["null", "time", "null"]);
+    // Where no worker runs, no read says it.
+    const off = await routes(offComputerPort("Off."))(
+      "/desktop/hands/next?after=0",
+    );
+    expect(off.headers.get(handsResumeHeader)).toBeNull();
   });
 
   it("is not held where no worker runs", async () => {

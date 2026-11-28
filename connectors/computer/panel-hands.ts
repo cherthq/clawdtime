@@ -92,6 +92,12 @@ export const handsReadsHeader = "x-clawdtime-hands-reads";
 export const handsKeyboardHeader = "x-clawdtime-hands-keyboard";
 /** The header with which the service says that it held a read. */
 export const handsHeldHeader = "x-clawdtime-hands-wait";
+/**
+ * The header of a read with which the service says that the run goes on by
+ * itself after a pause that nobody answered (the owner's trust): its value is
+ * `time`. The panel then does not read the resume as the person's answer.
+ */
+export const handsResumeHeader = "x-clawdtime-hands-resume";
 /** The longest time that one read of the panel is held. */
 export const handsWaitLimitMs = 2000;
 /** How often a held read looks whether what runs changed. */

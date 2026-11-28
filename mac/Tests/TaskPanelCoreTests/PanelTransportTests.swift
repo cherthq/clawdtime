@@ -344,6 +344,29 @@ final class PanelTransportTests: XCTestCase {
     XCTAssertFalse(none.shown); XCTAssertTrue(none.held)
     XCTAssertEqual(HandsPace.screenShownHeader, "X-ClawdTime-Screen-Shown")
   }
+  func testTheServiceSaysInAHeaderWhenTheRunWentOnByItself() async throws {
+    let next = #"{"version":1,"command":null,"run":{"active":true,"goal":"Save the note","step":3,"state":"running"}}"#
+    let server = try FixtureHTTP { request, _ in
+      let json = ["Content-Type": "application/json", "X-ClawdTime-Hands-Wait": "1000"]
+      if request.hasPrefix("GET /desktop/hands/next?after=7&wait=1000 ") {
+        return (200, json.merging(["X-ClawdTime-Hands-Resume": "time"]) { $1 }, Data(next.utf8))
+      }
+      // Any other word in the header, and no header, say that the person answered.
+      if request.hasPrefix("GET /desktop/hands/next?after=8&wait=1000 ") {
+        return (200, json.merging(["X-ClawdTime-Hands-Resume": "person"]) { $1 }, Data(next.utf8))
+      }
+      return (200, json, Data(next.utf8))
+    }
+    try await server.start(); defer { server.close() }
+    let client = PanelClient(configuration: config(server.port)); defer { client.close() }
+    let byTime = try await client.handsNext(after: 7, wait: HandsPace.hold)
+    XCTAssertTrue(byTime.resumedByTime)
+    let other = try await client.handsNext(after: 8, wait: HandsPace.hold)
+    XCTAssertFalse(other.resumedByTime)
+    let none = try await client.handsNext(after: 9, wait: HandsPace.hold)
+    XCTAssertFalse(none.resumedByTime)
+    XCTAssertEqual(HandsPace.resumeHeader, "X-ClawdTime-Hands-Resume")
+  }
   func testAHandsResultIsPostedOnceAndNeverReplayedOrRedirected() async throws {
     for status in [503, 302, 404] {
       let server = try FixtureHTTP { _, port in (status, ["Location": "http://127.0.0.1:\(port)/other"], Data("{}".utf8)) }

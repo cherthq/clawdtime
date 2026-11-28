@@ -211,6 +211,44 @@ final class OwnerInputTests: XCTestCase {
     XCTAssertFalse(start.acted, "the first input of the run")
   }
 
+  /// With the owner's trust a pause ends by itself, and nobody answered it: the person may still use the Mac. The
+  /// read forgives nothing, and the first look forgives only the input before its start.
+  func testARunThatWentOnByItselfForgivesOnlyTheInputBeforeTheNextLook() {
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    watch.begin(at: 1, input: false)
+    watch.looked(began: 1)
+    // The person took the mouse, and the worker paused. The pause ended by itself.
+    watch.saw(at: 2)
+    watch.saw(at: 20)
+    watch.resumedByTime()
+    watch.begin(at: 20.5, input: true)
+    XCTAssertTrue(watch.acted, "no look forgave the input yet")
+    // Input during the first look counts: the worker pauses again.
+    watch.begin(at: 21, input: false)
+    XCTAssertTrue(watch.saw(at: 21.2))
+    watch.looked(began: 21, ended: 21.5)
+    XCTAssertTrue(watch.acted)
+    watch.begin(at: 22, input: true)
+    XCTAssertTrue(watch.acted)
+    // With no input during the look, the next input goes.
+    var quiet = HandsOwnerWatch()
+    quiet.listen(at: 0)
+    quiet.begin(at: 1, input: false)
+    quiet.looked(began: 1)
+    quiet.saw(at: 2)
+    quiet.resumedByTime()
+    quiet.begin(at: 30, input: false)
+    quiet.looked(began: 30, ended: 30.4)
+    quiet.begin(at: 31, input: true)
+    XCTAssertFalse(quiet.acted)
+    // A later resume by the person forgives up to its read again.
+    quiet.saw(at: 32)
+    quiet.resumed(at: 33)
+    quiet.begin(at: 33.1, input: true)
+    XCTAssertFalse(quiet.acted)
+  }
+
   func testTheEventsOfTheHandsNeverHoldARunInWhichNoLookForgives() {
     var watch = HandsOwnerWatch()
     watch.listen(at: 0)
@@ -272,6 +310,16 @@ final class OwnerInputTests: XCTestCase {
     XCTAssertEqual(ended.read(run("idle", step: 0, active: false)), .same)
     XCTAssertEqual(ended.read(run("running", step: 0)), .started)
     XCTAssertEqual(ended.read(run("running", step: 1)), .same)
+  }
+
+  func testTheRunWatchTellsARunThatWentOnByItself() {
+    var runs = HandsRunWatch()
+    XCTAssertEqual(runs.read(run("running", step: 0), resumedByTime: true), .started, "a new run is a new run")
+    XCTAssertEqual(runs.read(run("running", step: 1), resumedByTime: true), .same, "no pause: no resume")
+    XCTAssertEqual(runs.read(run("waiting_for_person", step: 1)), .same)
+    XCTAssertEqual(runs.read(run("running", step: 1), resumedByTime: true), .resumedByTime)
+    XCTAssertEqual(runs.read(run("waiting_for_person", step: 2), resumedByTime: true), .same)
+    XCTAssertEqual(runs.read(run("running", step: 2)), .resumed, "the person answered this pause")
   }
 
   func testANewRunForgetsTheInputOfTheRunBefore() {

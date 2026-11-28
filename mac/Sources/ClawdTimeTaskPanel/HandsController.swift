@@ -206,7 +206,7 @@ import TaskPanelCore
           let next = read.next
           failures = 0
           active = next.run.active || next.command != nil
-          self.present(next)
+          self.present(next, resumedByTime: read.resumedByTime)
           // A number that was taken before is never run again.
           if let pending = next.command, self.ledger.claim(pending.seq) {
             let result = await self.perform(pending)
@@ -248,13 +248,14 @@ import TaskPanelCore
   }
   private var serviceInstance: String?
 
-  private func present(_ next: HandsNext) {
+  /// `resumedByTime`: the service said that the run goes on by itself after a pause that nobody answered.
+  private func present(_ next: HandsNext, resumedByTime: Bool = false) {
     // A command that waits counts as a run: the person sees the bar before anything is done.
     let active = next.run.active || next.command != nil
     run = next.run
     // Only here, between two commands: the person's input of the run holds the next input until the run goes on
     // after a pause for the person, or a new run begins.
-    input.runChanged(runs.read(next.run))
+    input.runChanged(runs.read(next.run, resumedByTime: resumedByTime))
     stop.observe(active: active)
     if !stop.stopped { input.halted = false }
     guard active else { quiet(); return }

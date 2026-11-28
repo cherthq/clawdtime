@@ -181,6 +181,10 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     case .resumed:
       owner.resumed(at: now)
       trace?.run("resumed", at: now)
+    case .resumedByTime:
+      // Nobody answered the pause: the person's input still counts until the next look.
+      owner.resumedByTime()
+      trace?.run("resumed_by_time", at: now)
     }
   }
 

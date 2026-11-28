@@ -88,9 +88,11 @@ public enum HandsGate {
 /// that the worker then sends with no look. Second, the first look of the whole screen after that read: it shows what
 /// the person did before it, and it forgives the input during it too, up to its end: the key-up of Return of the
 /// request, or a hand back on the trackpad after the answer. Input after the read and before that look still holds an
-/// input, and input after the end of that look counts. Only the run state from
-/// the service tells a resume (`HandsRunWatch`), never a time. A command that sends nothing (a look, a wait, a closer
-/// picture) says only what happened during it.
+/// input, and input after the end of that look counts. A pause that ended by itself with the owner's trust
+/// (`resumedByTime`) had no answer, and the person may still use the Mac: its read forgives nothing, and the first
+/// look forgives only the input before its start. Only the run state from the service tells a resume
+/// (`HandsRunWatch`), never a time. A command that sends nothing (a look, a wait, a closer picture) says only what
+/// happened during it.
 ///
 /// Only input that a device of the Mac gave (the mouse, the trackpad, the keyboard) is the person's. The listening
 /// tap also sees events with no mark that no device gave: macOS makes them, for example when a window of ClawdTime
@@ -119,6 +121,8 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   private var from: Double?
   /// The run started or went on after a pause for the person, and no look of the screen began since.
   private var starting = true
+  /// The person started the run or answered its pause. False when the pause ended by itself (`resumedByTime`).
+  private var answered = true
   /// The person's input at or before this time never counts: the read of a new run or of a resume (`resumed`). No
   /// slack: the person was asking or answering up to then.
   private var forgiven: Double?
@@ -182,14 +186,22 @@ public struct HandsOwnerWatch: Equatable, Sendable {
     guard starting, began.isFinite else { return }
     starting = false
     from = max(from ?? began, began)
+    guard answered else {
+      // Nobody answered: the look shows what the person did before it, and input during it still counts.
+      if let lastInput, lastInput < began - Self.slack { self.lastInput = nil }
+      return
+    }
     forgive(upTo: max(began, ended.flatMap { $0.isFinite ? $0 : nil } ?? began))
   }
   /// The hands read at `time` that the run waited for the person and goes on now (`HandsRunWatch`). The person's input
   /// up to then was the answer: it no longer counts. Input after it counts until the next look of the screen.
   public mutating func resumed(at time: Double) {
-    starting = true
+    starting = true; answered = true
     forgive(upTo: time)
   }
+  /// The run goes on after a pause that ended by itself with the owner's trust: nobody answered, and the person may
+  /// still use the Mac. The input up to now still counts. The next look forgives only the input before its start.
+  public mutating func resumedByTime() { starting = true; answered = false }
   /// The person's input up to `time` no longer counts.
   private mutating func forgive(upTo time: Double) {
     guard time.isFinite else { return }
@@ -229,15 +241,17 @@ public struct HandsOwnerWatch: Equatable, Sendable {
 /// What the hands read of the run in each answer of the service, for the person's input (`HandsOwnerWatch`).
 /// `started`: a new run, also when the panel did not read the end of the one before (its steps count from 0 again).
 /// `resumed`: the run waited for the person (`waiting_for_person`: a pause, a question, a yes for an action) and
-/// runs again. A pause that ends in Stop or in the end of the run is no resume.
+/// runs again. `resumedByTime`: the same, but the pause ended by itself with the owner's trust, and nobody answered it
+/// (`HandsPace.resumeHeader`). A pause that ends in Stop or in the end of the run is no resume.
 public struct HandsRunWatch: Equatable, Sendable {
-  public enum Change: Equatable, Sendable { case same, started, resumed }
+  public enum Change: Equatable, Sendable { case same, started, resumed, resumedByTime }
   /// The last run that was active, as read.
   private var last: HandsNext.Run?
   /// The run waited for the person since it last ran.
   private var waited = false
   public init() {}
-  public mutating func read(_ run: HandsNext.Run) -> Change {
+  /// `resumedByTime`: the service said with this read that the run went on by itself after its last pause.
+  public mutating func read(_ run: HandsNext.Run, resumedByTime: Bool = false) -> Change {
     guard run.active else { last = nil; waited = false; return .same }
     defer { last = run }
     let waits = run.state == "waiting_for_person"
@@ -245,7 +259,7 @@ public struct HandsRunWatch: Equatable, Sendable {
     if waits { waited = true; return .same }
     guard waited, run.state == "running" else { return .same }
     waited = false
-    return .resumed
+    return resumedByTime ? .resumedByTime : .resumed
   }
 }
 
@@ -297,6 +311,9 @@ public enum HandsPace {
   public static let heldHeader = "X-ClawdTime-Hands-Wait"
   /// The header with which a service says that a call shows the screen now: its value is `call`.
   public static let screenShownHeader = "X-ClawdTime-Screen-Shown"
+  /// The header with which a service says that the run goes on by itself after a pause that nobody answered (the
+  /// owner's trust): its value is `time` (`HandsRunWatch`).
+  public static let resumeHeader = "X-ClawdTime-Hands-Resume", resumeByTime = "time"
   /// The header of each read with which the hands say what more they can read: `targets`, the elements of
   /// their last look one by one (`HandsReread`). A service that does not know it sends no such look.
   public static let readsHeader = "X-ClawdTime-Hands-Reads", readsValue = "targets"
