@@ -260,7 +260,9 @@ public struct HandsOwnerWatch: Equatable, Sendable {
 }
 
 /// What the hands read of the run in each answer of the service, for the person's input (`HandsOwnerWatch`).
-/// `started`: a new run, also when the panel did not read the end of the one before (its steps count from 0 again).
+/// `started`: a new run, also when the panel did not read the end of the one before: its steps count from 0 again, or
+/// its goal is another one. The run in a read has no number or time of its own, so a new run with the same goal that
+/// the panel reads at the same step as the end of the one before reads as the same run.
 /// `resumed`: the run waited for the person (`waiting_for_person`: a pause, a question, a yes for an action) and
 /// runs again. `resumedByTime`: the same, but the pause ended by itself with the owner's trust, and nobody answered it
 /// (`HandsPace.resumeHeader`). A pause that ends in Stop or in the end of the run is no resume.
@@ -276,7 +278,7 @@ public struct HandsRunWatch: Equatable, Sendable {
     guard run.active else { last = nil; waited = false; return .same }
     defer { last = run }
     let waits = run.state == "waiting_for_person"
-    guard let last, run.step >= last.step else { waited = waits; return .started }
+    guard let last, run.step >= last.step, run.goal == last.goal else { waited = waits; return .started }
     if waits { waited = true; return .same }
     guard waited, run.state == "running" else { return .same }
     waited = false

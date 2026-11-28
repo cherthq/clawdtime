@@ -312,6 +312,19 @@ final class OwnerInputTests: XCTestCase {
     XCTAssertEqual(ended.read(run("running", step: 1)), .same)
   }
 
+  /// The run in each read has no number of its own: the service sends its state, its step and its goal only.
+  func testTheRunWatchTellsANewRunByItsGoalWhenTheStepsDoNotTell() {
+    var runs = HandsRunWatch()
+    XCTAssertEqual(runs.read(run("running", step: 0)), .started)
+    // The run ended at step 0, and the panel never read it inactive. The next run is at step 0 too.
+    let next = HandsNext.Run(active: true, goal: "Another goal", step: 0, state: "running")
+    XCTAssertEqual(runs.read(next), .started)
+    XCTAssertEqual(runs.read(.init(active: true, goal: "Another goal", step: 1, state: "running")), .same)
+    // A new goal is a new run at any step, and also when it begins with a question.
+    XCTAssertEqual(runs.read(.init(active: true, goal: "A third goal", step: 3, state: "waiting_for_person")), .started)
+    XCTAssertEqual(runs.read(.init(active: true, goal: "A third goal", step: 3, state: "running")), .resumed)
+  }
+
   func testTheRunWatchTellsARunThatWentOnByItself() {
     var runs = HandsRunWatch()
     XCTAssertEqual(runs.read(run("running", step: 0), resumedByTime: true), .started, "a new run is a new run")
