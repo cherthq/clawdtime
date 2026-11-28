@@ -1,13 +1,16 @@
 import Foundation
 
 /// Secure Event Input, and what it means for the hands. While any app guards the keyboard, the listening tap of the
-/// hands sees none of the person's keys, Escape held for Stop among them. Where the keys go decides what that means:
+/// hands sees none of the person's keys, Escape held for Stop among them. Keys of the hands (typed text, a key, a
+/// shortcut, a paste) never go then, whoever guards it: a field that the hands cannot tell can still get them
+/// (`holdsBack(keys:)`). For other input, where the keys go decides:
 ///
-/// - `front`, `own`, `unknown`: the keys go to the app that guards them. That is the app in front (or a helper of it),
-///   ClawdTime itself, or an app that cannot be told. The keyboard is guarded: no input goes, and the worker asks.
-/// - `leaked`: an app in the background keeps the guard on, for example after its password field closed. The keys go
-///   to the app in front, not to the holder. The tap still sees the mouse, and the HID system still tells when a key
-///   went down (`HandsOwnerWatch.sawKeys`), so the hands go on.
+/// - `front`, `own`, `unknown`: the keys go to the app that guards them. That is the app in front, the app of the
+///   focused element (a panel that does not come to the front, or a password prompt of the system), a helper of one of
+///   them, ClawdTime itself, or an app that cannot be told. The keyboard is guarded: no input goes, and the worker asks.
+/// - `leaked`: an app away from the front and the focus keeps the guard on, for example after its password field
+///   closed. The keys go to the focused element, not to the holder. The tap still sees the mouse, and the HID system
+///   still tells when a key went down (`HandsOwnerWatch.sawKeys`), so other input goes on.
 /// - `off`: nothing guards the keyboard.
 public enum KeyboardGuard: String, CaseIterable, Sendable {
   case off
@@ -18,6 +21,9 @@ public enum KeyboardGuard: String, CaseIterable, Sendable {
 
   /// The keys go to the app that guards them: no input of the hands goes.
   public var guarded: Bool { self == .front || self == .own || self == .unknown }
+  /// The hands hold back input of this kind now. `keys`: typed text, a key, a shortcut or a paste
+  /// (`HandCommand.sendsKeys`). Keys wait for any guard. Other input waits for a guarded keyboard only.
+  public func holdsBack(keys: Bool) -> Bool { keys ? self != .off : guarded }
 
   /// An app as the decision needs it: its process and its bundle identifier.
   public struct App: Equatable, Sendable {
@@ -27,15 +33,22 @@ public enum KeyboardGuard: String, CaseIterable, Sendable {
   }
 
   /// `secureInput`: macOS guards the keyboard now. `holder`: the app that guards it, nil when it cannot be told.
-  /// `front`: the app in front, nil when it cannot be told. `ownPID`: the process of ClawdTime. A doubt counts as a
-  /// guarded keyboard.
-  public static func state(secureInput: Bool, holder: App?, front: App?, ownPID: Int32) -> KeyboardGuard {
+  /// `front`: the app in front. `focused`: the app of the element that has the keyboard, system wide. Each is nil when
+  /// it cannot be told. `ownPID`: the process of ClawdTime. A doubt counts as a guarded keyboard: a leak needs a holder
+  /// that is known, is not ClawdTime, and is neither the app in front nor the app of the focused element.
+  public static func state(secureInput: Bool, holder: App?, front: App?, focused: App?, ownPID: Int32) -> KeyboardGuard {
     guard secureInput else { return .off }
     guard let holder, holder.pid > 0 else { return .unknown }
     if holder.pid == ownPID { return .own }
     guard let front, front.pid > 0 else { return .unknown }
-    if holder.pid == front.pid || isHelper(holder.bundleID, of: front.bundleID) { return .front }
+    if holds(holder, front) { return .front }
+    guard let focused, focused.pid > 0 else { return .unknown }
+    if holds(holder, focused) { return .front }
     return .leaked
+  }
+  /// `holder` is `app`: the same process, or a helper of it by the bundle identifier.
+  private static func holds(_ holder: App, _ app: App) -> Bool {
+    holder.pid == app.pid || isHelper(holder.bundleID, of: app.bundleID)
   }
   /// `helper` is the app `app` itself or one of its helpers, by the bundle identifier.
   private static func isHelper(_ helper: String?, of app: String?) -> Bool {
@@ -65,22 +78,19 @@ public enum KeyboardGuard: String, CaseIterable, Sendable {
   }
 
   /// The field that has the keyboard counts as a password field. `tree`: what the Accessibility tree says, nil
-  /// when it does not say. A guarded keyboard always counts. A leak alone does not, unless the tree cannot tell.
+  /// when it does not say. Any guard counts, a leak too: the tree can be wrong about where the keys go.
   public static func focusIsSecure(tree: Bool?, keyboard: KeyboardGuard) -> Bool {
-    switch tree {
-    case true?: return true
-    case false?: return keyboard.guarded
-    case nil: return keyboard != .off
-    }
+    tree == true || keyboard != .off
   }
 
   /// The header of a result that the hands held back for a guarded keyboard. A service that does not know it leaves
   /// it alone, and reads the result as before.
   public static let header = "X-ClawdTime-Hands-Keyboard"
-  /// For example `guard=front;holder=Google%20Chrome`. The name is percent-encoded UTF-8. ClawdTime goes with no
-  /// name. Nil when the keyboard is not guarded.
+  /// For example `guard=front;holder=Example%20Browser`. The name is percent-encoded UTF-8. ClawdTime goes with no
+  /// name. In a leak only keys wait, and the header names the app that keeps the guard. Nil when nothing guards the
+  /// keyboard.
   public static func headerValue(_ state: KeyboardGuard, holderName: String?) -> String? {
-    guard state.guarded else { return nil }
+    guard state != .off else { return nil }
     var value = "guard=" + state.rawValue
     if state != .own, let name = appName(holderName),
       let encoded = name.addingPercentEncoding(withAllowedCharacters: headerSafe) {

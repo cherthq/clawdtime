@@ -63,8 +63,12 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   var ownWindowAt: ((CGPoint) -> Bool)?
   /// Read the same way right before each key and each piece of typed text. True: the keys would go to ClawdTime.
   var ownKeyboard: (() -> Bool)?
+  /// Read the same way right before each key and each piece of typed text. True: macOS guards the keyboard, whoever
+  /// holds the guard, so no key goes. With no reader, Secure Event Input itself is read.
+  var keysGuarded: (() -> Bool)?
   private func ownPointer(_ place: CGPoint) -> Bool { ownWindowAt?(place) ?? false }
   private var keyboardIsOwn: Bool { ownKeyboard?() ?? false }
+  private var keysHeld: Bool { keysGuarded?() ?? secureInput }
   private var interrupted: Bool { halted || personActed || mayContinue?() == false }
   private func allowed() async -> Bool {
     guard !interrupted else { return false }
@@ -100,9 +104,10 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   /// An app guards the keyboard (Secure Event Input), as it does for a password field. `keyboardGuard` tells where the keys go.
   var secureInput: Bool { IsSecureEventInputEnabled() }
   /// Who guards the keyboard now, and whether the keys go to it (`KeyboardGuard`). `holder` is the app that guards
-  /// it, nil when it cannot be told. The IORegistry and the apps are read only while macOS guards the keyboard.
+  /// it, nil when it cannot be told. The IORegistry, the apps and the focused element are read only while macOS
+  /// guards the keyboard.
   func keyboardGuard() -> (state: KeyboardGuard, holder: NSRunningApplication?) {
-    guard secureInput else { return (.off, nil) }
+    guard secureInput else { focusRead = nil; return (.off, nil) }
     let pid = Self.secureInputHolder()
     let app = pid.flatMap { NSRunningApplication(processIdentifier: $0) }
     let holder: KeyboardGuard.App?
@@ -110,8 +115,24 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     else if pid == getpid() { holder = .init(pid: getpid(), bundleID: nil) }
     else { holder = nil }
     let front = NSWorkspace.shared.frontmostApplication.map { KeyboardGuard.App(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier) }
-    return (KeyboardGuard.state(secureInput: true, holder: holder, front: front, ownPID: getpid()), app)
+    // The focused element is read only when the holder is not ClawdTime and not the app in front: only then can it
+    // decide.
+    var focused: KeyboardGuard.App?
+    if let holder, holder.pid != getpid(), let front, holder.pid != front.pid, let focusPID = focusedProcess() {
+      focused = .init(pid: focusPID, bundleID: NSRunningApplication(processIdentifier: focusPID)?.bundleIdentifier)
+    }
+    return (KeyboardGuard.state(secureInput: true, holder: holder, front: front, focused: focused, ownPID: getpid()), app)
   }
+  /// The process of the focused element, read again at most every `focusReadAge` seconds: the checks of a run read the
+  /// guard many times a second, and an app that is slow to answer would hold each of them.
+  private func focusedProcess() -> pid_t? {
+    if let focusRead, now - focusRead.at < Self.focusReadAge { return focusRead.pid }
+    let pid = HandsTree.focusPID()
+    focusRead = (now, pid)
+    return pid
+  }
+  private var focusRead: (at: Double, pid: pid_t?)?
+  private static let focusReadAge = 0.1
   /// The process that guards the keyboard in this session: `kCGSSessionSecureInputPID` of the entry of this
   /// session in `IOConsoleUsers` of the IORegistry root. Nil when it cannot be read.
   private static func secureInputHolder() -> pid_t? {
@@ -301,16 +322,15 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     }
     return .done
   }
-  /// The quick read before each piece of typed text: the keyboard went to ClawdTime, or the app that has the keys
-  /// guards them as it does for a password field (`KeyboardGuard.guarded`). An app in the background that keeps the
-  /// guard on does not take the keyboard: the tree is read for the field at each check of `allowed`.
-  private var keyboardTaken: Bool { keyboardIsOwn || keyboardGuard().state.guarded }
+  /// The quick read before each piece of typed text: the keyboard went to ClawdTime, or macOS guards it, whoever
+  /// holds the guard (`KeyboardGuard.holdsBack(keys:)`).
+  private var keyboardTaken: Bool { keyboardIsOwn || keysHeld }
   /// One key with its modifiers. False when Stop came first.
   func key(_ combo: KeyCombo) async -> Bool {
     if interrupted { return false }
     guard await allowed(), keyIsPermitted(combo) else { return false }
-    // After the last check of the service: the keyboard is still outside ClawdTime.
-    if interrupted || keyboardIsOwn { return false }
+    // After the last check of the service: the keyboard is still outside ClawdTime, and macOS does not guard it.
+    if interrupted || keyboardIsOwn || keysHeld { return false }
     // The combo names a character. On a keyboard of another country that
     // character is on another key, so the key is found on the layout in use.
     let code = combo.character.flatMap(Self.keyCode(printing:)) ?? combo.keyCode
@@ -381,6 +401,7 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
     }
     guard DesktopShortcutConfiguration.isEnabled(shortcut, in: Self.enabledHotKeys()) else { return .failure(.desktopShortcutUnavailable) }
     guard !keyboardIsOwn else { return refused(.refused, .keyboardOwn, at: "desktop_shortcut") }
+    guard !keysHeld else { return refused(.refused, .keyboardHidden, at: "desktop_shortcut") }
     post(down, flags: CGEventFlags(rawValue: shortcut.flags))
     await pause(0.02)
     post(up, flags: CGEventFlags(rawValue: shortcut.flags))
@@ -404,6 +425,7 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
       return refused(.refused, .sessionClosed, at: "previous_app")
     }
     guard !keyboardIsOwn else { return refused(.refused, .keyboardOwn, at: "previous_app") }
+    guard !keysHeld else { return refused(.refused, .keyboardHidden, at: "previous_app") }
     post(down, flags: .maskCommand)
     // Once down was submitted, always release both keys, including on Stop.
     await pause(0.02)

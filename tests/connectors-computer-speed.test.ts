@@ -492,12 +492,17 @@ describe("the route of the next command, held", () => {
 describe("the keyboard header of the panel", () => {
   it("takes the guard and the name of the app, and nothing else", () => {
     expect(handsKeyboardHeader).toBe("x-clawdtime-hands-keyboard");
-    expect(parseKeyboardGuard("guard=front;holder=Google%20Chrome")).toEqual({
+    expect(parseKeyboardGuard("guard=front;holder=Example%20Browser")).toEqual({
       kind: "front",
-      holder: "Google Chrome",
+      holder: "Example Browser",
     });
     expect(parseKeyboardGuard("guard=unknown")).toEqual({ kind: "unknown" });
     expect(parseKeyboardGuard("guard=own")).toEqual({ kind: "own" });
+    // In a leak only keys wait: the header names the app that keeps the guard.
+    expect(parseKeyboardGuard("guard=leaked;holder=Example%20Vault")).toEqual({
+      kind: "leaked",
+      holder: "Example Vault",
+    });
     expect(parseKeyboardGuard("guard=front;holder=Caf%C3%A9%20App")).toEqual({
       kind: "front",
       holder: "Caf\u00e9 App",
@@ -513,7 +518,6 @@ describe("the keyboard header of the panel", () => {
       undefined,
       null,
       "",
-      "guard=leaked",
       "guard=off",
       "guard=front;holder=",
       "guard=front;holder=%E0%A4%A",

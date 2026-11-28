@@ -23,11 +23,13 @@ import TaskPanelCore
 ///   Mac and at the service. If the person moved the mouse or pressed a key in
 ///   that time, nothing is sent and the worker asks.
 /// - While an app guards the keyboard (Secure Event Input), the tap sees none of
-///   the person's keys, and so no Escape held for Stop. When the keys go to that app
-///   (it is in front, it is ClawdTime, or it cannot be told), no input of any kind
-///   goes, the bar names the app and what to do, and the worker says so. When an app
-///   in the background keeps the guard on (a leak), the hands go on: the tap sees the
-///   mouse, and the HID system tells when a key went down, which holds the input.
+///   the person's keys, and so no Escape held for Stop. No key, typed text or paste
+///   goes then, whoever holds the guard. When the keys go to that app (it is in front,
+///   it has the focused element, it is ClawdTime, or it cannot be told), no input of
+///   any kind goes, the bar names the app and what to do, and the worker says so. When
+///   an app away from the front and the focus keeps the guard on (a leak), other input
+///   goes on: the tap sees the mouse, and the HID system tells when a key went down,
+///   which holds the input.
 /// - The worker's picture leaves the mascot out, so it may act on a field under
 ///   the mascot. Before a pointing command or typed text there, the mascot, its
 ///   bar and its bubble go to a free corner, and the event waits until they are there.
@@ -81,9 +83,12 @@ import TaskPanelCore
     return CursorPace.choose(setting: nil, recording: recording.recording, shownOnCall: false)
   }
   private var inputRefusal: HandError?
-  /// The keyboard was guarded during this command (`KeyboardGuard.guarded`), as for a password field. The tap then saw
-  /// none of the person's keys, Escape held for Stop among them, so the person counts as one who holds the keyboard.
+  /// The guard of the keyboard held this command back during it (`KeyboardGuard.holdsBack`), as for a password field.
+  /// The tap then saw none of the person's keys, Escape held for Stop among them, so the person counts as one who
+  /// holds the keyboard.
   private var keyboardHeld = false
+  /// The command that runs now sends keys (`HandCommand.sendsKeys`): any guard holds it back.
+  private var sendsKeys = false
   /// The last guarded keyboard of this command: its state, and the name and bundle identifier of the app that guards it.
   private var heldGuard: (state: KeyboardGuard, name: String?, bundleID: String?)?
   /// The guard of the last refusal of this command, when a guarded keyboard refused it. It goes out with the result.
@@ -134,6 +139,12 @@ import TaskPanelCore
       guard let self else { return true }
       guard Self.keyboardIsOwn else { return false }
       self.inputRefusal = self.refuse(.refused, .keyboardOwn, at: "input")
+      return true
+    }
+    input.keysGuarded = { [weak self] in
+      guard let self else { return true }
+      guard self.keyboardHidden(keys: true) else { return false }
+      self.inputRefusal = self.refuse(.refused, .keyboardHidden, at: "input")
       return true
     }
     desktop.onTransition = { [weak self] phase, epoch in
@@ -350,6 +361,7 @@ import TaskPanelCore
     inputRefusal = nil
     resolvedApp = nil
     keyboardHeld = false
+    sendsKeys = command.sendsKeys
     if heldDetail != nil { heldDetail = nil; showBar() }
     // The worker planned this input from its last look, and the person used the mouse or the keys after that look,
     // between the commands: nothing is sent, and the worker asks, as for input during a command.
@@ -357,8 +369,8 @@ import TaskPanelCore
       presentation.reset()
       return .failure(seq, refuse(.refused, .personActed, at: "before_command"), interrupted: true)
     }
-    // While the keys go to an app that guards them, the tap sees none of the person's keys, Escape held among them.
-    // No input of any kind goes then, and the worker says which app guards the keyboard.
+    // While an app guards the keyboard, the tap sees none of the person's keys, Escape held among them. No key goes
+    // then, and no input of any kind goes while the keys go to that app. The worker says which app guards it.
     if mutates, keyboardHidden() { _ = refuse(.refused, .keyboardHidden, at: "before_command"); return heldForKeyboard(seq) }
     presentation.begin(seq)
     let outcome = await act(command, sequence: seq, label: pending.label, accessibility: accessibility)
@@ -535,7 +547,7 @@ import TaskPanelCore
   private func inputFailure() -> HandError {
     if stop.stopped || Task.isCancelled || input.halted { return refuse(.stoppedByPerson, .stopped, at: "input_cut") }
     if input.personActed { return refuse(.refused, .personActed, at: "input_cut") }
-    if keyboardHeld { return refuse(.refused, .keyboardHidden, at: "input_cut") }
+    if keyboardHeld || keyboardHidden() { return refuse(.refused, .keyboardHidden, at: "input_cut") }
     // An earlier line of the trace names the check that set it.
     if let inputRefusal { return refuse(inputRefusal, .inputCut, at: "input_cut") }
     if !AXIsProcessTrusted() { return refuse(.noAccessibility, .noAccessibility, at: "input_cut") }
@@ -572,12 +584,13 @@ import TaskPanelCore
     remoteCheckAt = refusal == nil ? Date() : nil
     return refusal.map { refuse($0.error, $0.check, at: "service_check") }
   }
-  /// The keyboard is guarded now: an app guards it (Secure Event Input) and the keys go to that app
-  /// (`KeyboardGuard.guarded`). Each time it is during a command, the command counts as held back. An app in the
-  /// background that keeps the guard on is no guarded keyboard: `HandsInput.readUnseenKeys` then reads the keys.
-  private func keyboardHidden() -> Bool {
+  /// The guard of the keyboard holds this command back now (`KeyboardGuard.holdsBack`): for keys (`keys`, by default
+  /// the kind of this command), any app that guards the keyboard. For other input, an app that gets the keys. Each
+  /// time it is during a command, the command counts as held back. In a leak other input goes on, and
+  /// `HandsInput.readUnseenKeys` reads the person's keys.
+  private func keyboardHidden(keys: Bool? = nil) -> Bool {
     let read = input.keyboardGuard()
-    guard read.state.guarded else { return false }
+    guard read.state.holdsBack(keys: keys ?? sendsKeys) else { return false }
     keyboardHeld = true
     heldGuard = (read.state, read.holder?.localizedName, read.holder?.bundleIdentifier)
     return true
@@ -731,9 +744,8 @@ import TaskPanelCore
     guard !Self.keyboardIsOwn else { _ = refuse(.refused, .keyboardOwn, at: "may_type"); return false }
     return true
   }
-  /// The field that has the keyboard is a password field: the Accessibility tree says so, or the keyboard is
-  /// guarded (`KeyboardGuard.focusIsSecure`). An app in the background that keeps the guard on does not block a field
-  /// that the tree says is no password field. When the tree cannot tell, any guard blocks the keys.
+  /// The field that has the keyboard is a password field: the Accessibility tree says so, or any app guards the
+  /// keyboard (`KeyboardGuard.focusIsSecure`).
   private func focusIsSecure() async -> Bool {
     let secure = await Task.detached(priority: .userInitiated) { HandsTree.focusIsSecure() }.value
     return KeyboardGuard.focusIsSecure(tree: secure, keyboard: input.keyboardGuard().state)

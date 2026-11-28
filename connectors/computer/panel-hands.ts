@@ -87,7 +87,7 @@ export const handsCostHeader = "x-clawdtime-hands-cost";
 export const handsReadsHeader = "x-clawdtime-hands-reads";
 /**
  * The header of a result that the hands held back for a guarded keyboard,
- * for example `guard=front;holder=Google%20Chrome` (`parseKeyboardGuard`).
+ * for example `guard=front;holder=Example%20Browser` (`parseKeyboardGuard`).
  */
 export const handsKeyboardHeader = "x-clawdtime-hands-keyboard";
 /** The header with which the service says that it held a read. */
@@ -135,9 +135,8 @@ export function parseKeyboardGuard(
   raw: string | null | undefined,
 ): KeyboardGuard | null {
   if (!raw || raw.length > 200) return null;
-  const match = /^guard=(front|own|unknown)(?:;holder=([A-Za-z0-9%]+))?$/.exec(
-    raw,
-  );
+  const match =
+    /^guard=(front|own|unknown|leaked)(?:;holder=([A-Za-z0-9%]+))?$/.exec(raw);
   if (!match) return null;
   const kind = match[1] as KeyboardGuard["kind"];
   if (match[2] === undefined) return { kind };

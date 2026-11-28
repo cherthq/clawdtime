@@ -2,8 +2,9 @@ import XCTest
 @testable import TaskPanelCore
 
 /// Secure Event Input, decided by where the keys go. While any app guards the keyboard the tap of the hands sees no
-/// key. That holds the hands back only when the keys go to the app that guards it: the app in front, ClawdTime, or an
-/// app that cannot be told. An app in the background that keeps the guard on (a leak) does not hold the hands back.
+/// key. Keys of the hands never go then, whoever guards it. Other input waits when the keys go to the app that guards
+/// it: the app in front, the app of the focused element, ClawdTime, or an app that cannot be told. An app away from the
+/// front and the focus that keeps the guard on (a leak) does not hold that input back.
 /// These are rules only: nothing here reads the Mac.
 final class KeyboardGuardTests: XCTestCase {
   private let own: Int32 = 900
@@ -13,41 +14,93 @@ final class KeyboardGuardTests: XCTestCase {
   // MARK: the decision
 
   func testWithNoGuardTheKeyboardIsFree() {
-    XCTAssertEqual(KeyboardGuard.state(secureInput: false, holder: browser, front: terminal, ownPID: own), .off)
-    XCTAssertEqual(KeyboardGuard.state(secureInput: false, holder: nil, front: nil, ownPID: own), .off)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: false, holder: browser, front: terminal, focused: terminal, ownPID: own), .off)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: false, holder: nil, front: nil, focused: nil, ownPID: own), .off)
     XCTAssertFalse(KeyboardGuard.off.guarded)
   }
 
   func testTheAppInFrontThatGuardsTheKeyboardHoldsTheHands() {
-    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: browser, ownPID: own), .front)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: browser, focused: browser, ownPID: own), .front)
     XCTAssertTrue(KeyboardGuard.front.guarded)
     // A helper of the app in front, by its bundle identifier, counts as the app in front.
     let helper = KeyboardGuard.App(pid: 413, bundleID: "com.example.Browser.helper")
-    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: helper, front: browser, ownPID: own), .front)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: helper, front: browser, focused: browser, ownPID: own), .front)
     // Another app whose identifier only starts with the same letters is not a helper.
     let other = KeyboardGuard.App(pid: 414, bundleID: "com.example.BrowserTools")
-    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: other, front: browser, ownPID: own), .leaked)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: other, front: browser, focused: browser, ownPID: own), .leaked)
   }
 
   func testAnAppInTheBackgroundThatKeepsTheGuardIsALeak() {
     // The Mac of the report: a browser in the background held the guard for days, and a terminal was in front.
-    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: terminal, ownPID: own), .leaked)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: terminal, focused: terminal, ownPID: own), .leaked)
     XCTAssertFalse(KeyboardGuard.leaked.guarded)
     let bare = KeyboardGuard.App(pid: 412, bundleID: nil)
-    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: bare, front: terminal, ownPID: own), .leaked)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: bare, front: terminal, focused: terminal, ownPID: own), .leaked)
   }
 
   func testClawdTimeThatGuardsTheKeyboardHoldsTheHands() {
     let panel = KeyboardGuard.App(pid: own, bundleID: "com.example.Panel")
-    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: panel, front: terminal, ownPID: own), .own)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: panel, front: terminal, focused: terminal, ownPID: own), .own)
     XCTAssertTrue(KeyboardGuard.own.guarded)
   }
 
   func testAHolderOrAFrontThatCannotBeToldHoldsTheHands() {
-    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: nil, front: terminal, ownPID: own), .unknown)
-    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: .init(pid: 0, bundleID: nil), front: terminal, ownPID: own), .unknown)
-    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: nil, ownPID: own), .unknown)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: nil, front: terminal, focused: terminal, ownPID: own), .unknown)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: .init(pid: 0, bundleID: nil), front: terminal, focused: terminal, ownPID: own), .unknown)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: nil, focused: nil, ownPID: own), .unknown)
     XCTAssertTrue(KeyboardGuard.unknown.guarded)
+  }
+
+  func testAHolderWithTheFocusedElementHoldsTheHandsAlsoWhenItIsNotInFront() {
+    // A panel that does not come to the front, such as a launcher or the quick panel of a password manager, has the keys.
+    let panel = KeyboardGuard.App(pid: 520, bundleID: "com.example.QuickPanel")
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: panel, front: terminal, focused: panel, ownPID: own), .front)
+    // A password prompt of the system runs in a process of its own, and is not the app in front.
+    let agent = KeyboardGuard.App(pid: 530, bundleID: "com.example.PasswordAgent")
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: agent, front: browser, focused: agent, ownPID: own), .front)
+    // The process of the focused element alone is enough.
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: agent, front: browser, focused: .init(pid: 530, bundleID: nil), ownPID: own), .front)
+    // A helper of the app of the focused element counts as that app.
+    let helper = KeyboardGuard.App(pid: 521, bundleID: "com.example.QuickPanel.helper")
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: helper, front: terminal, focused: panel, ownPID: own), .front)
+    // The holder is the app in front, and the focus is in another app: the keyboard is still guarded.
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: terminal, front: terminal, focused: panel, ownPID: own), .front)
+  }
+
+  func testAFocusedElementThatCannotBeToldHoldsTheHands() {
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: terminal, focused: nil, ownPID: own), .unknown)
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: terminal, focused: .init(pid: 0, bundleID: nil), ownPID: own), .unknown)
+  }
+
+  func testOnlyAHolderAwayFromTheFrontAndTheFocusIsALeak() {
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: terminal, focused: terminal, ownPID: own), .leaked)
+    // The front and the focus are in two apps, and the holder is in neither.
+    let panel = KeyboardGuard.App(pid: 520, bundleID: "com.example.QuickPanel")
+    XCTAssertEqual(KeyboardGuard.state(secureInput: true, holder: browser, front: terminal, focused: panel, ownPID: own), .leaked)
+  }
+
+  // MARK: what the guard holds back
+
+  func testKeysWaitForAnyGuardAndOtherInputOnlyForAGuardedKeyboard() {
+    for state in KeyboardGuard.allCases {
+      XCTAssertEqual(state.holdsBack(keys: true), state != .off, "keys, \(state)")
+      XCTAssertEqual(state.holdsBack(keys: false), state.guarded, "other input, \(state)")
+    }
+    // In a leak the tap sees no key, and a field may still get the keys: typed text, keys and paste wait.
+    XCTAssertTrue(KeyboardGuard.leaked.holdsBack(keys: true))
+    XCTAssertFalse(KeyboardGuard.leaked.holdsBack(keys: false))
+  }
+
+  func testTheCommandsThatSendKeys() {
+    let keys: [HandCommand] = [.type(text: "a"), .key(combo: "cmd+v"), .key(combo: "return"), .switchPreviousApp,
+                               .switchDesktop(direction: .left)]
+    for command in keys { XCTAssertTrue(command.sendsKeys, command.kind) }
+    let other: [HandCommand] = [.observe(image: true, elements: true), .move(x: 1, y: 1),
+                                .click(x: 1, y: 1, button: .left, count: 1), .drag(fromX: 1, fromY: 1, toX: 2, toY: 2),
+                                .scroll(x: 1, y: 1, dx: 0, dy: 2), .openApp(name: "Calculator"),
+                                .openURL(url: "https://example.com"), .quitApp(name: "Calculator"), .wait(ms: 10),
+                                .zoom(x: 0, y: 0, w: 10, h: 10, width: 10, height: 10)]
+    for command in other { XCTAssertFalse(command.sendsKeys, command.kind) }
   }
 
   // MARK: the holder in the IORegistry
@@ -150,12 +203,12 @@ final class KeyboardGuardTests: XCTestCase {
 
   // MARK: typing
 
-  func testAPasswordFieldIsWhatTheTreeSaysOrAGuardedKeyboard() {
+  func testAPasswordFieldIsWhatTheTreeSaysOrAnyGuard() {
     // The tree says that the field is a password field: always secure.
     for state in KeyboardGuard.allCases { XCTAssertTrue(KeyboardGuard.focusIsSecure(tree: true, keyboard: state), "\(state)") }
-    // The tree says that it is not: only a guarded keyboard blocks the keys. A leak alone does not.
+    // The tree says that it is not: any guard still blocks the keys, a leak too.
     XCTAssertFalse(KeyboardGuard.focusIsSecure(tree: false, keyboard: .off))
-    XCTAssertFalse(KeyboardGuard.focusIsSecure(tree: false, keyboard: .leaked))
+    XCTAssertTrue(KeyboardGuard.focusIsSecure(tree: false, keyboard: .leaked))
     XCTAssertTrue(KeyboardGuard.focusIsSecure(tree: false, keyboard: .front))
     XCTAssertTrue(KeyboardGuard.focusIsSecure(tree: false, keyboard: .own))
     XCTAssertTrue(KeyboardGuard.focusIsSecure(tree: false, keyboard: .unknown))
@@ -168,14 +221,14 @@ final class KeyboardGuardTests: XCTestCase {
   // MARK: what the person and the worker hear
 
   func testTheBarNamesTheAppThatGuardsTheKeyboardAndWhatToDo() {
-    XCTAssertEqual(KeyboardGuard.detail(.front, holderName: "Google Chrome"),
-                   "Google Chrome guards the keyboard for a password field. Click outside that field, or quit and open Google Chrome again. Then ask me again.")
+    XCTAssertEqual(KeyboardGuard.detail(.front, holderName: "Example Browser"),
+                   "Example Browser guards the keyboard for a password field. Click outside that field, or quit and open Example Browser again. Then ask me again.")
     XCTAssertEqual(KeyboardGuard.detail(.unknown, holderName: nil),
                    "macOS guards the keyboard for a password field. Click outside that field. Then ask me again.")
     XCTAssertEqual(KeyboardGuard.detail(.own, holderName: "ClawdTime"),
                    "ClawdTime guards the keyboard for a password field. Click outside that field. Then ask me again.")
     for state in KeyboardGuard.allCases {
-      for name in ["Google Chrome", nil] as [String?] {
+      for name in ["Example Browser", nil] as [String?] {
         let text = KeyboardGuard.detail(state, holderName: name)
         XCTAssertFalse(text.lowercased().contains("mouse"), text)
         XCTAssertFalse(text.contains("\u{2014}") || text.contains("\u{2013}"), text)
@@ -185,13 +238,14 @@ final class KeyboardGuardTests: XCTestCase {
 
   func testTheHeaderSaysTheGuardAndTheNameOfTheAppOnly() {
     XCTAssertEqual(KeyboardGuard.header, "X-ClawdTime-Hands-Keyboard")
-    XCTAssertEqual(KeyboardGuard.headerValue(.front, holderName: "Google Chrome"), "guard=front;holder=Google%20Chrome")
+    XCTAssertEqual(KeyboardGuard.headerValue(.front, holderName: "Example Browser"), "guard=front;holder=Example%20Browser")
     XCTAssertEqual(KeyboardGuard.headerValue(.unknown, holderName: nil), "guard=unknown")
     // ClawdTime needs no name.
     XCTAssertEqual(KeyboardGuard.headerValue(.own, holderName: "ClawdTime"), "guard=own")
-    // A keyboard that is free or only leaked holds nothing back, so it goes with no header.
-    XCTAssertNil(KeyboardGuard.headerValue(.off, holderName: "Google Chrome"))
-    XCTAssertNil(KeyboardGuard.headerValue(.leaked, holderName: "Google Chrome"))
+    // A free keyboard holds nothing back, so it goes with no header.
+    XCTAssertNil(KeyboardGuard.headerValue(.off, holderName: "Example Browser"))
+    // In a leak only keys wait, and the header names the app that keeps the guard.
+    XCTAssertEqual(KeyboardGuard.headerValue(.leaked, holderName: "Example Vault"), "guard=leaked;holder=Example%20Vault")
     // A name in another script goes as ASCII, and control characters do not go.
     XCTAssertEqual(KeyboardGuard.headerValue(.front, holderName: "Café\nApp"), "guard=front;holder=Caf%C3%A9%20App")
     let long = KeyboardGuard.headerValue(.front, holderName: String(repeating: "A", count: 300)) ?? ""
@@ -201,9 +255,9 @@ final class KeyboardGuardTests: XCTestCase {
   }
 
   func testTheTraceKeepsACleanBundleIdentifierOnly() {
-    XCTAssertEqual(KeyboardGuard.bundleID("com.google.Chrome"), "com.google.Chrome")
+    XCTAssertEqual(KeyboardGuard.bundleID("com.example.Browser"), "com.example.Browser")
     XCTAssertEqual(KeyboardGuard.bundleID("com.example.App-2_beta"), "com.example.App-2_beta")
-    XCTAssertNil(KeyboardGuard.bundleID("Google Chrome"))
+    XCTAssertNil(KeyboardGuard.bundleID("Example Browser"))
     XCTAssertNil(KeyboardGuard.bundleID(nil))
     XCTAssertNil(KeyboardGuard.bundleID(""))
     XCTAssertNil(KeyboardGuard.bundleID(String(repeating: "a", count: 201)))

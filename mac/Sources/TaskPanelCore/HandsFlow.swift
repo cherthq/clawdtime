@@ -43,10 +43,10 @@ public enum HandsGate {
   ///   worker pauses and asks.
   /// - `run`: what the service says now, read just before the event. Nil when it did not
   ///   answer. A stop that came through the chat, a call or the panel shows here as `stopping`.
-  /// - `keyboardHidden`: the keyboard is guarded (`KeyboardGuard.guarded`): an app guards it (Secure Event Input),
-  ///   as it does for a password field, and the keys go to that app. The tap then sees none of the person's keys,
-  ///   and so no Escape held for Stop either. Nothing is sent, whatever the kind of input, and the worker asks. An
-  ///   app in the background that keeps the guard on (`KeyboardGuard.leaked`) is no such keyboard.
+  /// - `keyboardHidden`: the guard of the keyboard holds this input back (`KeyboardGuard.holdsBack`): an app guards
+  ///   it (Secure Event Input), as it does for a password field. The tap then sees none of the person's keys, and so
+  ///   no Escape held for Stop either. No key goes, whoever holds the guard. No other input goes while the keys go
+  ///   to that app. Nothing is sent, and the worker asks. In a leak (`KeyboardGuard.leaked`) other input goes on.
   public static func refusal(stopped: Bool, watching: Bool, personActed: Bool, keyboardHidden: Bool = false, run: HandsNext.Run?) -> HandError? {
     check(stopped: stopped, watching: watching, personActed: personActed, keyboardHidden: keyboardHidden, run: run)?.error
   }

@@ -267,13 +267,15 @@ export const handResultSchema = z
   })
   .strict();
 /**
- * The guard of the keyboard, when the hands held an input back because the
- * app that gets the keys guards them (Secure Event Input), as for a password
- * field. `front`: the app in front, `own`: ClawdTime, `unknown`: an app that
- * the panel could not tell. `holder` is the name of that app, when known.
+ * The guard of the keyboard, when the hands held an input back because an app
+ * guards the keys (Secure Event Input), as for a password field. `front`: the
+ * app in front or the app of the focused element, `own`: ClawdTime,
+ * `unknown`: an app that the panel could not tell. `leaked`: an app away from
+ * the front and the focus: only keys wait then. `holder` is the name of that
+ * app, when known.
  */
 export interface KeyboardGuard {
-  kind: "front" | "own" | "unknown";
+  kind: "front" | "own" | "unknown" | "leaked";
   holder?: string;
 }
 /**

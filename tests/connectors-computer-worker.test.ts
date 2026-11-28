@@ -1106,7 +1106,10 @@ describe("an app guards the keyboard", () => {
   // them (Secure Event Input). The panel says so in its keyboard header.
   const guarded = (
     hands: FakeHands,
-    keyboardGuard: { kind: "front" | "own" | "unknown"; holder?: string },
+    keyboardGuard: {
+      kind: "front" | "own" | "unknown" | "leaked";
+      holder?: string;
+    },
     kind: HandCommand["kind"] = "click",
   ) => {
     hands.answer = (command) =>
@@ -1116,11 +1119,11 @@ describe("an app guards the keyboard", () => {
   };
   it("names the app and what to do, and does not say that the person used the Mac", async () => {
     const { worker, hands, said } = setup([click, done]);
-    guarded(hands, { kind: "front", holder: "Google Chrome" });
+    guarded(hands, { kind: "front", holder: "Example Browser" });
     await worker.submit("r1", "Click it");
     await worker.idle();
     const text =
-      "Google Chrome guards the keyboard for a password field. Click outside that field, or quit and open Google Chrome again. Then ask me again.";
+      "Example Browser guards the keyboard for a password field. Click outside that field, or quit and open Example Browser again. Then ask me again.";
     expect(worker.snapshot()).toMatchObject({
       state: "blocked",
       message: text,
@@ -1160,6 +1163,18 @@ describe("an app guards the keyboard", () => {
     expect(own.said.at(-1)).toBe(
       "ClawdTime guards the keyboard for a password field. Click outside that field. Then ask me again.",
     );
+  });
+  it("holds typed text in a leak and names the app that keeps the guard", async () => {
+    const { worker, hands, said } = setup([
+      { kind: "type", text: "hello", element: 1 },
+      done,
+    ]);
+    guarded(hands, { kind: "leaked", holder: "Example Vault" }, "type");
+    await worker.submit("r1", "Type hello");
+    await worker.idle();
+    expect(worker.snapshot().state).toBe("blocked");
+    expect(said.at(-1)).toMatch(/^Example Vault guards the keyboard/);
+    expect(kinds(hands.commands).at(-1)).toBe("type");
   });
   it("still pauses for the person when the hands say no guard", async () => {
     const { worker, hands, waiting } = setup([click, done]);

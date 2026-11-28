@@ -329,6 +329,17 @@ enum HandsTree {
     return (frame, secure)
   }
 
+  /// The process of the element that has the keyboard, system wide. It can be a panel that does not come to the
+  /// front, or a password prompt of the system. Nil when the tree does not say.
+  static func focusPID() -> pid_t? {
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, 0.3)
+    guard let focused = element(one(system, kAXFocusedUIElementAttribute)) else { return nil }
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(focused, &pid) == .success, pid > 0 else { return nil }
+    return pid
+  }
+
   /// Whether the element that has the keyboard is a password field. Nil when the tree does not say.
   static func focusIsSecure() -> Bool? {
     let system = AXUIElementCreateSystemWide()
