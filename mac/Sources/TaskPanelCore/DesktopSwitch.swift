@@ -256,6 +256,24 @@ public enum DesktopWindowVisibility {
   }
 }
 
+/// How Accessibility answered one read of an attribute. `absent`: the app answered that there is no such value, as
+/// Finder does for its focused window while its desktop or a menu has the keyboard. `failed`: no answer, such as a
+/// timeout of a busy or hung app, or any other error. A failed read never says that a window is absent.
+public enum DesktopAXRead: String, Equatable, Sendable {
+  case value, absent, failed
+  /// `kAXErrorSuccess`, `kAXErrorNoValue` and `kAXErrorAttributeUnsupported`.
+  public static let success: Int32 = 0, noValue: Int32 = -25212, attributeUnsupported: Int32 = -25205
+  /// The answer for the error code of `AXUIElementCopyAttributeValue`.
+  public init(code: Int32) {
+    self = code == Self.success ? .value : code == Self.noValue || code == Self.attributeUnsupported ? .absent : .failed
+  }
+  /// The worst of several answers: one failed read fails them all.
+  public static func worst(_ answers: [DesktopAXRead?]) -> DesktopAXRead {
+    let known = answers.compactMap { $0 }
+    return known.contains(.failed) ? .failed : known.contains(.absent) ? .absent : .value
+  }
+}
+
 /// What one read of the surface found in the window list alone: the app in front, the ordinary windows of every app on
 /// the display, front to back, with their names and how solid they are, and ClawdTime's own left out, whether a window
 /// of the app is open at the level of menus, and the windows above the ordinary ones. Accessibility has no part in it.
@@ -282,19 +300,28 @@ public struct DesktopQuartzAnchor: Equatable, Sendable {
 public struct DesktopQuartzReference: Equatable, Sendable {
   public let anchor: DesktopQuartzAnchor
   public let title: String
-  public init(anchor: DesktopQuartzAnchor, title: String) { self.anchor = anchor; self.title = title }
+  /// Accessibility gave the title. A sheet can have none, and then `title` is empty.
+  public let titleRead: Bool
+  public init(anchor: DesktopQuartzAnchor, title: String, titleRead: Bool = true) {
+    self.anchor = anchor; self.title = title; self.titleRead = titleRead
+  }
 }
 
 /// A read that found no surface, and what it still saw: why it found none, the window list, whether Accessibility named
-/// a menu as the focused window, and the title and minimized state of the window that Accessibility gave, when it gave one.
+/// a menu as the focused window, the title and minimized state of the main window, when Accessibility gave them, and how
+/// Accessibility answered for the focused window (`focus`) and for the main window, its kind, title and state (`main`).
 public struct DesktopUnreadSurface: Sendable {
   public let reason: String
   public let windows: DesktopQuartzRead
   public let axMenu: Bool
   public let axTitle: String?
   public let axMinimized: Bool?
-  public init(reason: String, windows: DesktopQuartzRead, axMenu: Bool = false, axTitle: String? = nil, axMinimized: Bool? = nil) {
+  public let focus: DesktopAXRead
+  public let main: DesktopAXRead
+  public init(reason: String, windows: DesktopQuartzRead, axMenu: Bool = false, axTitle: String? = nil, axMinimized: Bool? = nil,
+              focus: DesktopAXRead = .absent, main: DesktopAXRead = .absent) {
     self.reason = reason; self.windows = windows; self.axMenu = axMenu; self.axTitle = axTitle; self.axMinimized = axMinimized
+    self.focus = focus; self.main = main
   }
 }
 
@@ -305,12 +332,21 @@ public struct DesktopUnreadSurface: Sendable {
 public enum DesktopQuartzConfirmation {
   /// What a read stands for. A look and a pointing command (a click, a drag, a scroll, a move) may rest on the window
   /// list. Keys, typed text and a paste never do: the keyboard goes to the window that Accessibility names, which the
-  /// window list cannot show, so each of them keeps the whole check of Accessibility.
-  public enum Use: Sendable { case look, pointing, keys }
+  /// window list cannot show, so each of them keeps the whole check of Accessibility (`accessibilityOnly`).
+  public enum Use: Sendable { case look, pointing, accessibilityOnly }
+  /// The use of an input with `places` places. `dragEnds`: for a drag, whether the tree names a password field under
+  /// the press and under the drop, nil where the tree does not say.
+  public static func use(places: Int, dragEnds: (source: Bool?, target: Bool?)? = nil) -> Use {
+    guard places > 0 else { return .accessibilityOnly }
+    if let dragEnds, dragEnds.source == nil || dragEnds.target == nil { return .accessibilityOnly }
+    return .pointing
+  }
   /// The reasons of a read in which only Accessibility failed: it named no focused window, or a menu with no window
-  /// under it. A window that Accessibility names and the window list does not show in front can be a real change that
-  /// the window list, read first, does not show yet, such as another tab: it never stands for a surface. So does every
-  /// other reason, such as another app in front, a minimized window or a window list that could not be read.
+  /// under it. A window that Accessibility names and the window list does not show in front can be a real change: the
+  /// window list is read after the focused window and before its title and place, so another tab that comes between
+  /// those reads has its new title in Accessibility and its old one in the window list. It never stands for a surface.
+  /// So does every other reason, such as another app in front, a minimized window or a window list that could not be
+  /// read, and every read in which Accessibility gave no answer (`DesktopAXRead.failed`).
   public static let reasons: Set<String> = ["ax_focused_window_unavailable", "ax_menu_without_window"]
   /// The anchor of the window `windowID` in `windows`. `axMenu`: Accessibility named a menu as the focused window. Nil
   /// when the window list does not show that window of the app in front.
@@ -319,12 +355,14 @@ public enum DesktopQuartzConfirmation {
     return DesktopQuartzAnchor(pid: windows.pid, window: windows.rows[index], front: Array(windows.rows[..<index]),
                                menu: windows.menuListed || axMenu)
   }
-  /// The read `unread` stands for the surface of `reference`: only Accessibility failed in it, the window that
-  /// Accessibility gave is not minimized and has the reference's title when it gave one, and its window list gives the
+  /// The read `unread` stands for the surface of `reference`: Accessibility answered every read in it and answered that
+  /// there is no focused window, or a menu with no window under it. The window that it gave is not minimized and has the
+  /// reference's title when it gave one, a title was read on one side at least, and its window list gives the
   /// reference's anchor again: the same app in front, the same window with the same number, place, name and opacity,
   /// the same rows in front of it, and a menu open or not as before.
   public static func stands(_ unread: DesktopUnreadSurface?, for reference: DesktopQuartzReference?) -> Bool {
-    guard let unread, let reference, reasons.contains(unread.reason), unread.axMinimized != true else { return false }
+    guard let unread, let reference, reasons.contains(unread.reason), unread.focus != .failed, unread.main != .failed,
+      unread.axMinimized != true, reference.titleRead || unread.axTitle != nil else { return false }
     if let title = unread.axTitle, !DesktopArrival.sameLiveTitle(title, reference.title) { return false }
     return anchor(windowID: reference.anchor.window.id, windows: unread.windows, axMenu: unread.axMenu) == reference.anchor
   }
@@ -333,7 +371,7 @@ public enum DesktopQuartzConfirmation {
   public static func surface<Surface>(_ own: Surface?, unread: DesktopUnreadSurface?, reference: Surface?,
                                       held: DesktopQuartzReference?, for use: Use) -> Surface? {
     if let own { return own }
-    guard use != .keys, let reference, stands(unread, for: held) else { return nil }
+    guard use != .accessibilityOnly, let reference, stands(unread, for: held) else { return nil }
     return reference
   }
 }

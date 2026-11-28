@@ -128,6 +128,8 @@ import TaskPanelCore
   private var inputFront: (covers: [DesktopCover], unseen: [DesktopUnseen])?
   private var inputPlaces: [CGPoint] = []
   private var inputAllowCover = false
+  /// Whether the input may rest on the window list when only Accessibility fails (`DesktopQuartzConfirmation.use`).
+  private var inputUse: DesktopQuartzConfirmation.Use = .accessibilityOnly
   private var inputObservedCovers: [DesktopCover] = []
   /// The windows above the ordinary ones that the look of this input saw.
   private var inputObservedFloating: [DesktopCover] = []
@@ -181,6 +183,7 @@ import TaskPanelCore
   /// desktop in this panel session. External Space/session/display changes do not.
   func retireObservation() {
     lease.consume(); inputSurface = nil; inputEpoch = nil; inputFront = nil; inputPlaces = []; inputAllowCover = false; inputObservedCovers = []
+    inputUse = .accessibilityOnly
     inputObservedFloating = []
   }
   private func phase(_ value: DesktopTransitionPhase) { onTransition?(value, epoch) }
@@ -412,7 +415,10 @@ import TaskPanelCore
   /// every few typed characters: a window in front that took the keyboard would be the focused window, and the
   /// surface would not be the same. `places` are the places of a pointing command, from the top left of the
   /// main display.
-  func beginInput(steady: Bool = false, places: [CGPoint] = [], allowCover: Bool = false) async -> Bool {
+  /// `dragEnds`: for a drag, whether the tree names a password field under the press and under the drop.
+  func beginInput(steady: Bool = false, places: [CGPoint] = [], allowCover: Bool = false,
+                  dragEnds: (source: Bool?, target: Bool?)? = nil) async -> Bool {
+    let use = DesktopQuartzConfirmation.use(places: places.count, dragEnds: dragEnds)
     let expected = epoch
     var reason = "not_read"
     var unread: DesktopUnreadSurface?
@@ -420,7 +426,7 @@ import TaskPanelCore
     // Only Accessibility failed for a moment, and the window list shows the window of the look as it was. Only a
     // pointing command may rest on that: keys and typed text keep the whole check of Accessibility.
     if current == nil, expected == epoch {
-      current = confirmed(lease.held?.surface, unread: unread, for: places.isEmpty ? .keys : .pointing, at: "input")
+      current = confirmed(lease.held?.surface, unread: unread, for: use, at: "input")
     }
     let at = now
     func refuse(_ why: String) -> Bool {
@@ -443,6 +449,7 @@ import TaskPanelCore
     inputFront = steady ? current.map { ($0.covers, $0.unseen) } : nil
     inputPlaces = places
     inputAllowCover = allowCover
+    inputUse = use
     inputObservedCovers = current?.covers ?? []
     inputObservedFloating = observedFloating
     return true
@@ -466,7 +473,7 @@ import TaskPanelCore
     var unread: DesktopUnreadSurface?
     var current = await surface(diagnostic: { reason = $0 }, unread: { unread = $0 })
     if current == nil, inputGenerationCurrent {
-      current = confirmed(expected, unread: unread, for: inputPlaces.isEmpty ? .keys : .pointing, at: "input_check")
+      current = confirmed(expected, unread: unread, for: inputUse, at: "input_check")
     }
     func cut(_ why: String) -> Bool {
       note("input_cut why=\(why) read=\(reason) steady=\(steady) places=\(inputPlaces.count)")
@@ -501,7 +508,7 @@ import TaskPanelCore
   }
   func endInput() {
     inputSurface = nil; inputEpoch = nil; inputFront = nil; inputPlaces = []; inputAllowCover = false; inputObservedCovers = []
-    inputObservedFloating = []; lease.consume()
+    inputObservedFloating = []; inputUse = .accessibilityOnly; lease.consume()
   }
 
   /// One activation attempt. Every effect is preceded by the controller's Stop,
@@ -1045,11 +1052,13 @@ import TaskPanelCore
   }
 
   private enum DesktopAX {
-    static func value(_ node: AXUIElement, _ attribute: String) -> CFTypeRef? {
+    static func value(_ node: AXUIElement, _ attribute: String) -> CFTypeRef? { read(node, attribute).value }
+    /// The value and how Accessibility answered: no value, or no answer at all, such as a timeout.
+    static func read(_ node: AXUIElement, _ attribute: String) -> (value: CFTypeRef?, answer: DesktopAXRead) {
       AXUIElementSetMessagingTimeout(node, 0.1)
       var value: CFTypeRef?
-      guard AXUIElementCopyAttributeValue(node, attribute as CFString, &value) == .success else { return nil }
-      return value
+      let code = AXUIElementCopyAttributeValue(node, attribute as CFString, &value)
+      return (code == .success ? value : nil, DesktopAXRead(code: code.rawValue))
     }
     static func element(_ value: CFTypeRef?) -> AXUIElement? {
       guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
@@ -1238,7 +1247,8 @@ import TaskPanelCore
                                     diagnostic: ((String) -> Void)?, fact: ((String, Bool) -> Void)?, count: ((String, Int) -> Void)? = nil,
                                     unread report: ((DesktopUnreadSurface) -> Void)? = nil) -> NavigationSurface? {
       let app = app(pid)
-      let focusedWindow = element(value(app, kAXFocusedWindowAttribute))
+      let focusRead = read(app, kAXFocusedWindowAttribute)
+      let focusedWindow = element(focusRead.value)
       guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         else { diagnostic?("quartz_inventory_unavailable"); return nil }
       let listed = windows.map { row in
@@ -1255,15 +1265,19 @@ import TaskPanelCore
       var role = focusedWindow.flatMap { value($0, kAXRoleAttribute) as? String }, menuOpen = false, fieldOpen = false
       let input = allowed && !directional
       let menuShown = DesktopWindowVisibility.menuShown(listed, pid: Int(pid), display: CGDisplayBounds(display.id))
-      let main = (focusedWindow == nil || role == "AXMenu") && input ? element(value(app, kAXMainWindowAttribute)) : nil
-      let mainRole = main.flatMap { value($0, kAXRoleAttribute) as? String }
+      let mainRead = (focusedWindow == nil || role == "AXMenu") && input ? read(app, kAXMainWindowAttribute) : nil
+      let main = element(mainRead?.value)
+      let mainRoleRead = main.map { read($0, kAXRoleAttribute) }
+      let mainRole = mainRoleRead?.value as? String
       let axMenu = role == "AXMenu"
       // Only Accessibility failed: what this read still saw goes to the caller with the reason.
       func unread(_ reason: String) -> NavigationSurface? {
         diagnostic?(reason)
         if let quartz {
-          report?(DesktopUnreadSurface(reason: reason, windows: quartz, axMenu: axMenu,
-            axTitle: main.flatMap { value($0, kAXTitleAttribute) as? String }, axMinimized: main.flatMap { value($0, kAXMinimizedAttribute) as? Bool }))
+          let title = main.map { read($0, kAXTitleAttribute) }, minimized = main.map { read($0, kAXMinimizedAttribute) }
+          report?(DesktopUnreadSurface(reason: reason, windows: quartz, axMenu: axMenu, axTitle: title?.value as? String,
+            axMinimized: minimized?.value as? Bool, focus: focusRead.answer,
+            main: DesktopAXRead.worst([mainRead?.answer, mainRoleRead?.answer, title?.answer, minimized?.answer])))
         }
         return nil
       }
@@ -1302,7 +1316,8 @@ import TaskPanelCore
       let minimized = value(focused, kAXMinimizedAttribute) as? Bool
       fact?("focusedSheet", sheet); fact?("minimizedKnown", minimized != nil); fact?("minimized", minimized == true)
       guard sheet ? minimized != true : minimized == false else { diagnostic?("ax_minimized_or_unknown"); return nil }
-      guard let title = sheet ? ((value(focused, kAXTitleAttribute) as? String) ?? "") : (value(focused, kAXTitleAttribute) as? String)
+      let titleValue = value(focused, kAXTitleAttribute) as? String
+      guard let title = sheet ? (titleValue ?? "") : titleValue
         else { diagnostic?("ax_title_unavailable"); return nil }
       guard let bounds = frame(focused) else { diagnostic?("ax_frame_unavailable"); return nil }
       guard !CGDisplayBounds(display.id).intersection(bounds).isEmpty else { diagnostic?("window_outside_main_display"); return nil }
@@ -1406,7 +1421,7 @@ import TaskPanelCore
         fullScreen: fullScreen(focused), fullScreenConfirmed: confirmed, covers: covers, front: front, unseen: unseen, floating: floating,
         menu: menuOpen, field: fieldOpen,
         reference: quartz.flatMap { DesktopQuartzConfirmation.anchor(windowID: windowID, windows: $0, axMenu: axMenu) }
-          .map { DesktopQuartzReference(anchor: $0, title: title) })
+          .map { DesktopQuartzReference(anchor: $0, title: title, titleRead: titleValue != nil) })
       diagnostic?(group == nil ? "ax_quartz_matched" : "directional_composition_ready")
       return group.map { .composite(parent, $0) } ?? .strict(parent)
     }

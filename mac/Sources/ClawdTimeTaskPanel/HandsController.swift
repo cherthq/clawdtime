@@ -588,18 +588,23 @@ import TaskPanelCore
     await travel(to: map.flip(places[0]), label: label)
     if moving { await waitForRoom() }
     if let refusal = await lastCheck() { return .failure(refusal) }
+    var dragEnds: (source: Bool?, target: Bool?)?
     if case .drag = command, places.count == 2 {
       // A drag that presses on a password field or drops on one is refused: its text would go out of it or into it.
       let ends = (places[0], places[1])
       let secure = await Task.detached(priority: .userInitiated) { (HandsTree.isSecure(at: ends.0), HandsTree.isSecure(at: ends.1)) }.value
       guard SecureField.permitsDrag(source: secure.0, target: secure.1) else { return .failure(.refused) }
+      // An end that the tree does not name: the drag goes only on a surface that Accessibility itself gives.
+      dragEnds = (secure.0, secure.1)
     }
     let allowCover: Bool
     if case .click(_, _, _, _, let allow) = command { allowCover = allow == true } else { allowCover = false }
     // ClawdTime's windows are not in the picture that the worker saw. A click on
     // one of them goes through to what is behind it, which is what the worker meant.
     // They let clicks through only from here: during the glide the bar keeps its Stop.
-    guard await desktop.beginInput(steady: true, places: places, allowCover: allowCover) else { return .failure(.staleObservation) }
+    guard await desktop.beginInput(steady: true, places: places, allowCover: allowCover, dragEnds: dragEnds) else {
+      return .failure(.staleObservation)
+    }
     defer { desktop.endInput() }
     // A place under a small window of the app in front (a list of suggestions, a card) gets no click unless
     // the command explicitly targets an observed cover that has not changed.

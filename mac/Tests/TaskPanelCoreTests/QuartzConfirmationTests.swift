@@ -29,12 +29,15 @@ final class QuartzConfirmationTests: XCTestCase {
     DesktopQuartzRead(pid: pid ?? finder, rows: rows ?? self.rows(), menuListed: menu)
   }
   /// What the read that found the surface held: the window list and the title that Accessibility gave.
-  private func held(_ list: DesktopQuartzRead? = nil, title: String = "Inbox", axMenu: Bool = false) -> DesktopQuartzReference? {
-    DesktopQuartzConfirmation.anchor(windowID: 40, windows: list ?? self.list(), axMenu: axMenu).map { DesktopQuartzReference(anchor: $0, title: title) }
+  private func held(_ list: DesktopQuartzRead? = nil, title: String = "Inbox", axMenu: Bool = false,
+                    titleRead: Bool = true) -> DesktopQuartzReference? {
+    DesktopQuartzConfirmation.anchor(windowID: 40, windows: list ?? self.list(), axMenu: axMenu)
+      .map { DesktopQuartzReference(anchor: $0, title: title, titleRead: titleRead) }
   }
   private func unread(_ reason: String, _ list: DesktopQuartzRead? = nil, axMenu: Bool = false, title: String? = nil,
-                      minimized: Bool? = nil) -> DesktopUnreadSurface {
-    DesktopUnreadSurface(reason: reason, windows: list ?? self.list(), axMenu: axMenu, axTitle: title, axMinimized: minimized)
+                      minimized: Bool? = nil, focus: DesktopAXRead = .absent, main: DesktopAXRead = .absent) -> DesktopUnreadSurface {
+    DesktopUnreadSurface(reason: reason, windows: list ?? self.list(), axMenu: axMenu, axTitle: title, axMinimized: minimized,
+                         focus: focus, main: main)
   }
   private func stands(_ read: DesktopUnreadSurface, held: DesktopQuartzReference?, for use: DesktopQuartzConfirmation.Use = .look) -> Seen? {
     DesktopQuartzConfirmation.surface(nil, unread: read, reference: Seen(), held: held, for: use)
@@ -67,7 +70,7 @@ final class QuartzConfirmationTests: XCTestCase {
 
   func testATimeoutOfAccessibilityWhileTypingNeverLetsKeysGo() {
     // Every read in the middle of typed text: ax_focused_window_unavailable, the window list unchanged.
-    for _ in 0..<4 { XCTAssertNil(stands(unread(unavailable), held: held(), for: .keys)) }
+    for _ in 0..<4 { XCTAssertNil(stands(unread(unavailable), held: held(), for: .accessibilityOnly)) }
     // A key or a paste rests on the whole check of Accessibility too. A click on the same screen may go.
     XCTAssertEqual(stands(unread(unavailable), held: held(), for: .pointing), Seen())
   }
@@ -128,7 +131,49 @@ final class QuartzConfirmationTests: XCTestCase {
     XCTAssertNil(DesktopQuartzConfirmation.surface(nil, unread: nil, reference: Seen(), held: held(), for: .look))
     XCTAssertNil(DesktopQuartzConfirmation.surface(nil, unread: unread(unavailable), reference: nil as Seen?, held: held(), for: .look))
     // A read with a surface of its own keeps it: a title that changed between two good reads stays stale.
-    XCTAssertEqual(DesktopQuartzConfirmation.surface(Seen(window: 9), unread: nil, reference: Seen(), held: held(), for: .keys), Seen(window: 9))
+    XCTAssertEqual(DesktopQuartzConfirmation.surface(Seen(window: 9), unread: nil, reference: Seen(), held: held(), for: .accessibilityOnly), Seen(window: 9))
+  }
+
+  func testATimeoutOfAccessibilityIsNoAbsentWindow() {
+    // A busy or hung app: the read of the focused window gives no answer in 0.1 s (kAXErrorCannotComplete). Its window
+    // list cannot change while it hangs, and the click would land on whatever it shows when it wakes.
+    XCTAssertEqual(DesktopAXRead(code: -25204), .failed)
+    XCTAssertNil(stands(unread(unavailable, focus: .failed), held: held(), for: .pointing))
+    XCTAssertNil(stands(unread(unavailable, focus: .failed), held: held()))
+    // The focused window is truly absent, but the read of the main window, its title or its state gave no answer.
+    XCTAssertNil(stands(unread(unavailable, focus: .absent, main: .failed), held: held(), for: .pointing))
+    XCTAssertNil(stands(unread("ax_menu_without_window", focus: .value, main: .failed), held: held(), for: .pointing))
+    // Every other error of Accessibility counts as no answer too: the API off, an element gone, an illegal argument.
+    for code: Int32 in [-25211, -25202, -25201, -25200, -25208] { XCTAssertEqual(DesktopAXRead(code: code), .failed, "\(code)") }
+  }
+
+  func testNoValueForTheFocusedWindowIsAnAbsentWindow() {
+    // Finder with its desktop or a menu in front: kAXErrorNoValue, or the attribute unsupported.
+    XCTAssertEqual(DesktopAXRead(code: -25212), .absent)
+    XCTAssertEqual(DesktopAXRead(code: -25205), .absent)
+    XCTAssertEqual(DesktopAXRead(code: 0), .value)
+    XCTAssertEqual(stands(unread(unavailable, title: "Inbox", focus: .absent, main: .value), held: held(), for: .pointing), Seen())
+    XCTAssertEqual(stands(unread(unavailable, focus: .absent, main: .absent), held: held(), for: .pointing), Seen())
+    XCTAssertEqual(DesktopAXRead.worst([nil, .value, .absent]), .absent)
+    XCTAssertEqual(DesktopAXRead.worst([.value, .failed, .absent]), .failed)
+    XCTAssertEqual(DesktopAXRead.worst([nil]), .value)
+  }
+
+  func testTheTitleMustHaveBeenReadOnOneSide() {
+    // A sheet whose title Accessibility did not give, and a read with no main window title: nothing names the window.
+    XCTAssertNil(stands(unread(unavailable), held: held(title: "", titleRead: false), for: .pointing))
+    XCTAssertEqual(stands(unread(unavailable, title: ""), held: held(title: "", titleRead: false), for: .pointing), Seen())
+  }
+
+  func testADragOntoAnUnreadableTargetNeverRestsOnTheWindowList() {
+    // HandsTree.isSecure gave no answer for the drop, or for the press: the drag keeps the whole check of Accessibility.
+    XCTAssertEqual(DesktopQuartzConfirmation.use(places: 2, dragEnds: (source: false, target: nil)), .accessibilityOnly)
+    XCTAssertEqual(DesktopQuartzConfirmation.use(places: 2, dragEnds: (source: nil, target: false)), .accessibilityOnly)
+    XCTAssertNil(stands(unread(unavailable), held: held(), for: DesktopQuartzConfirmation.use(places: 2, dragEnds: (source: false, target: nil))))
+    // Both ends named and no password field: a drag is a pointing command. So are a click and a scroll.
+    XCTAssertEqual(DesktopQuartzConfirmation.use(places: 2, dragEnds: (source: false, target: false)), .pointing)
+    XCTAssertEqual(DesktopQuartzConfirmation.use(places: 1), .pointing)
+    XCTAssertEqual(DesktopQuartzConfirmation.use(places: 0), .accessibilityOnly)
   }
 
   func testAConfirmedReadStillAnswersToTheLease() {
