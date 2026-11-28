@@ -214,6 +214,29 @@ describe("the terminal wizard and consent", () => {
     });
   }, 20_000);
 
+  it("in Terminal, the last line of setup comes once, after the report", async () => {
+    const terminal = fakeTerminal((screen, type) => {
+      if (screen.endsWith("Type skip to do this later: "))
+        setImmediate(() => type("skip\r"));
+    });
+    const code = await onboardCli(["--local"], {
+      env: { OPENAI_API_KEY: key },
+      home: folder(),
+      root: folder(),
+      stdin: terminal.input,
+      stdout: terminal.output,
+      ports: fakePorts(),
+      pollMs: 0,
+    });
+    const screen = terminal.screen();
+    expect(code).toBe(0);
+    const last =
+      "ClawdTime is ready on this Mac. Click the mascot to open the chat.";
+    expect(screen.split(last)).toHaveLength(2);
+    expect(screen.trimEnd().split("\n").at(-1)).toContain(last);
+    expect(screen).not.toContain("Ready: done.");
+  }, 20_000);
+
   it("in Terminal, skip or s at any prompt skips that step, the hint says so, and the report lists what is left", async () => {
     const home = folder();
     const terminal = fakeTerminal((screen, type) => {

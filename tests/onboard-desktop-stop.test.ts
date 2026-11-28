@@ -186,3 +186,32 @@ it("never stops a desktop that setup did not start, and Terminal setup leaves no
   await terminal.ports.desktop.stop!();
   await ended;
 }, 20_000);
+
+it("ends the panel of the desktop that setup started with it, so no mascot is left with no service", async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "clawdtime-stop-")));
+  folders.push(base);
+  const state = join(base, "desktop");
+  mkdirSync(state, { mode: 0o700 });
+  // A stand-in panel, started as the launcher starts it: with the panel
+  // file of this desktop. Another desktop's panel is not this one's.
+  const script = join(base, "ClawdTimeTaskPanel");
+  writeFileSync(script, "trap 'exit 0' TERM\nwhile :; do sleep 1; done\n");
+  const panel = (config: string) =>
+    spawn("/bin/sh", [script, "--config", config, "--tucked"], {
+      stdio: "ignore",
+    });
+  const ours = panel(join(state, "desktop-panel.json"));
+  const other = panel(join(base, "other", "desktop-panel.json"));
+  try {
+    const terminal = portsWith(base, state, false);
+    await terminal.ports.desktop.start(() => {});
+    const ended = new Promise((done) => ours.once("exit", done));
+    await terminal.ports.desktop.stop!();
+    await ended;
+    expect(other.exitCode).toBeNull();
+    expect(other.signalCode).toBeNull();
+  } finally {
+    ours.kill("SIGKILL");
+    other.kill("SIGKILL");
+  }
+}, 20_000);

@@ -698,6 +698,15 @@ describe("the release route of the installer", { timeout: 30_000 }, () => {
       JSON.parse(readFileSync(join(f.home, "onboard-ran.json"), "utf8")),
     ).toEqual({ tty: true, version: "0.4.1" });
 
+    // The command is not on the PATH yet: the line that puts it there comes
+    // after setup, where the person still sees it, and once.
+    const pathLine = `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile`;
+    expect(terminal.output.split(pathLine)).toHaveLength(2);
+    expect(terminal.output.indexOf(pathLine)).toBeGreaterThan(
+      terminal.output.indexOf("Guided setup (clawdtime onboard)"),
+    );
+    expect(piped.output.split(pathLine)).toHaveLength(2);
+
     rmSync(join(f.home, "onboard-ran.json"));
     const skipped = await f.install({
       tty: true,

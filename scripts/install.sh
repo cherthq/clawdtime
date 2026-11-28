@@ -701,19 +701,32 @@ release_next_steps() {
   else
     say "ClawdTime $version is installed."
   fi
-  if [ -n "$path_line" ]; then
+  # The guided setup runs now when the release has it and there is a terminal.
+  onboard=0 guided=0
+  if [ "${CLAWDTIME_NO_ONBOARD:-0}" != 1 ] && "$launcher" onboard --help </dev/null >/dev/null 2>&1; then
+    onboard=1
+    if (exec </dev/tty) 2>/dev/null; then guided=1; fi
+  fi
+  # The line that puts the command on the PATH comes last, where the person
+  # still sees it: after the guided setup when it runs.
+  if [ -n "$path_line" ] && [ "$guided" = 0 ]; then
     say ""
     say "First put the command on your PATH, now and in new terminals:"
     say "  $path_line"
   fi
   say ""
-  if [ "${CLAWDTIME_NO_ONBOARD:-0}" != 1 ] && "$launcher" onboard --help </dev/null >/dev/null 2>&1; then
-    if (exec </dev/tty) 2>/dev/null; then
+  if [ "$onboard" = 1 ]; then
+    if [ "$guided" = 1 ]; then
       step "Guided setup (clawdtime onboard)"
       "$launcher" onboard </dev/tty || {
         say ""
         say "Setup stopped before the end. To go on, run: $command_name onboard"
       }
+      if [ -n "$path_line" ]; then
+        say ""
+        say "Put the clawdtime command on your PATH, now and in new terminals:"
+        say "  $path_line"
+      fi
     else
       say "Run $command_name onboard in Terminal to finish setup."
     fi

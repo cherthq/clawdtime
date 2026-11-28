@@ -1681,6 +1681,57 @@ describe("the first run: install to talking with the fewest decisions", () => {
     expect(stateOf(events, "model")).toBe("ready");
   });
 
+  it("lets the chat use the provider of the key when the chat has no key of its own, and says so", async () => {
+    const mac = fakeMac();
+    const followed: string[] = [];
+    const ports = {
+      ...mac.ports,
+      chatFollows: async (provider: { id: string }) => {
+        followed.push(provider.id);
+        return true;
+      },
+    };
+    const { events } = await runJson(["--app"], folder(), ports, (event) =>
+      event.id === "model" && event.input?.kind === "secret"
+        ? { type: "input", id: "model", value: otherKey }
+        : agree()(event),
+    );
+    expect(followed).toEqual(["anthropic"]);
+    expect(done(events).report.find((row) => row.id === "model")!.detail).toBe(
+      "A key for Anthropic is in the protected key store. The chat uses Anthropic too.",
+    );
+  });
+
+  it("offline, the report says that the key is not checked and what to do, for a pasted key and a found one", async () => {
+    const pasted = await runJson(
+      ["--app"],
+      folder(),
+      fakeMac({ verdict: () => "unchecked" }).ports,
+      agree(),
+    );
+    expect(stateOf(pasted.events, "model")).toBe("ready");
+    expect(
+      done(pasted.events).report.find((row) => row.id === "model")!.detail,
+    ).toBe(
+      "A key for OpenAI is in the protected key store. OpenAI could not be reached to check it, so check the internet connection.",
+    );
+    const found = await runJson(
+      ["--app"],
+      folder(),
+      fakeMac({
+        knownKeys: [{ provider: openai, key: shellKey, source: "/x/.zshrc" }],
+        verdict: () => "unchecked",
+      }).ports,
+      agree(),
+    );
+    // Never "It checked the key" for a key that no provider checked.
+    expect(
+      done(found.events).report.find((row) => row.id === "model")!.detail,
+    ).toBe(
+      "ClawdTime found your OpenAI key in your shell settings. OpenAI could not be reached to check it, so check the internet connection. It keeps the key in the protected key store.",
+    );
+  });
+
   it("asks for the provider with a default and offers the page that makes a key", async () => {
     const { events } = await runJson(
       ["--app"],
