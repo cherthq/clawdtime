@@ -302,14 +302,16 @@ public struct DesktopQuartzReference: Equatable, Sendable {
   public let title: String
   /// Accessibility gave the title. A sheet can have none, and then `title` is empty.
   public let titleRead: Bool
-  public init(anchor: DesktopQuartzAnchor, title: String, titleRead: Bool = true) {
+  public init(anchor: DesktopQuartzAnchor, title: String, titleRead: Bool = false) {
     self.anchor = anchor; self.title = title; self.titleRead = titleRead
   }
 }
 
 /// A read that found no surface, and what it still saw: why it found none, the window list, whether Accessibility named
 /// a menu as the focused window, the title and minimized state of the main window, when Accessibility gave them, and how
-/// Accessibility answered for the focused window (`focus`) and for the main window, its kind, title and state (`main`).
+/// Accessibility answered for the focused window (`focus`), for the main window, its kind, title, state and place
+/// (`main`), and for the element with the keyboard that may be an inline field, its kind, parent and place (`field`).
+/// Each answer is `failed` unless the reader says otherwise: an answer that nobody read never confirms a surface.
 public struct DesktopUnreadSurface: Sendable {
   public let reason: String
   public let windows: DesktopQuartzRead
@@ -318,10 +320,11 @@ public struct DesktopUnreadSurface: Sendable {
   public let axMinimized: Bool?
   public let focus: DesktopAXRead
   public let main: DesktopAXRead
+  public let field: DesktopAXRead
   public init(reason: String, windows: DesktopQuartzRead, axMenu: Bool = false, axTitle: String? = nil, axMinimized: Bool? = nil,
-              focus: DesktopAXRead = .absent, main: DesktopAXRead = .absent) {
+              focus: DesktopAXRead = .failed, main: DesktopAXRead = .failed, field: DesktopAXRead = .failed) {
     self.reason = reason; self.windows = windows; self.axMenu = axMenu; self.axTitle = axTitle; self.axMinimized = axMinimized
-    self.focus = focus; self.main = main
+    self.focus = focus; self.main = main; self.field = field
   }
 }
 
@@ -361,7 +364,7 @@ public enum DesktopQuartzConfirmation {
   /// reference's anchor again: the same app in front, the same window with the same number, place, name and opacity,
   /// the same rows in front of it, and a menu open or not as before.
   public static func stands(_ unread: DesktopUnreadSurface?, for reference: DesktopQuartzReference?) -> Bool {
-    guard let unread, let reference, reasons.contains(unread.reason), unread.focus != .failed, unread.main != .failed,
+    guard let unread, let reference, reasons.contains(unread.reason), unread.focus != .failed, unread.main != .failed, unread.field != .failed,
       unread.axMinimized != true, reference.titleRead || unread.axTitle != nil else { return false }
     if let title = unread.axTitle, !DesktopArrival.sameLiveTitle(title, reference.title) { return false }
     return anchor(windowID: reference.anchor.window.id, windows: unread.windows, axMenu: unread.axMenu) == reference.anchor
@@ -373,6 +376,11 @@ public enum DesktopQuartzConfirmation {
     if let own { return own }
     guard use != .accessibilityOnly, let reference, stands(unread, for: held) else { return nil }
     return reference
+  }
+  /// An input of `use` may rest on a look one of whose two reads the window list confirmed (`lookConfirmed`): a look
+  /// and a pointing command may, keys, typed text and a paste need a look that Accessibility checked on both sides.
+  public static func permits(_ use: Use, lookConfirmed: Bool) -> Bool {
+    !(lookConfirmed && use == .accessibilityOnly)
   }
 }
 

@@ -71,6 +71,9 @@ import TaskPanelCore
       var floating: [DesktopCover] = []
       var menu = false
       var field = false
+      /// The window list, not Accessibility, confirmed one of the two reads of the look (`DesktopQuartzConfirmation`).
+      /// No part of what makes two looks equal. Keys and typed text never rest on such a look.
+      var confirmed = false
       static func == (lhs: Look, rhs: Look) -> Bool {
         lhs.surface == rhs.surface && lhs.covers == rhs.covers && lhs.menu == rhs.menu && lhs.field == rhs.field
       }
@@ -365,6 +368,7 @@ import TaskPanelCore
     // Accessibility can fail for a moment in one of the two reads while the screen holds still. The window list of
     // that read, with the name and opacity of each window, then confirms the surface of the other one, or the look
     // stays stale.
+    let checked = before != nil && after != nil
     if before == nil, let after { before = confirmed(after, unread: beforeUnread, for: .look, at: "look_before") }
     else if after == nil, let before { after = confirmed(before, unread: afterUnread, for: .look, at: "look_after") }
     guard beforeEpoch == epoch, before?.look == after?.look else {
@@ -385,6 +389,7 @@ import TaskPanelCore
       // window at the same place: one that came up during the look may not be in the picture.
       var look = after.look
       look.floating = after.floating.filter { (before?.floating ?? []).contains($0) }
+      look.confirmed = !checked
       lease.record(look, at: now)
       if let held, held != after { history.invalidate() }
     }
@@ -435,6 +440,8 @@ import TaskPanelCore
       invalidate(); return false
     }
     guard expected == epoch else { return refuse("epoch_moved") }
+    // Keys, typed text and a paste need a look that Accessibility checked on both sides.
+    guard DesktopQuartzConfirmation.permits(use, lookConfirmed: lease.held?.confirmed == true) else { return refuse("look_from_window_list") }
     if let refusal = lease.refusal(current?.look, at: at) {
       let part = refusal == .changed ? Surface.Look.difference(lease.held, current?.look).map { " part=\($0)" } ?? "" : ""
       return refuse(refusal.rawValue + part)
@@ -1069,9 +1076,16 @@ import TaskPanelCore
       AXUIElementSetMessagingTimeout(app, 0.15)
       return app
     }
+    /// The place of an element, and how Accessibility answered the reads of its position and size.
+    static func framed(_ node: AXUIElement) -> (frame: CGRect?, answer: DesktopAXRead) {
+      let position = read(node, kAXPositionAttribute), size = read(node, kAXSizeAttribute)
+      return (frame(node, position: position.value, size: size.value), DesktopAXRead.worst([position.answer, size.answer]))
+    }
     static func frame(_ window: AXUIElement) -> CGRect? {
-      guard let p = value(window, kAXPositionAttribute), CFGetTypeID(p) == AXValueGetTypeID(),
-        let s = value(window, kAXSizeAttribute), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+      frame(window, position: value(window, kAXPositionAttribute), size: value(window, kAXSizeAttribute))
+    }
+    private static func frame(_ node: AXUIElement, position p: CFTypeRef?, size s: CFTypeRef?) -> CGRect? {
+      guard let p, CFGetTypeID(p) == AXValueGetTypeID(), let s, CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
       var point = CGPoint.zero, size = CGSize.zero
       guard AXValueGetValue(p as! AXValue, .cgPoint, &point), AXValueGetValue(s as! AXValue, .cgSize, &size),
         point.x.isFinite, point.y.isFinite, size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
@@ -1270,6 +1284,27 @@ import TaskPanelCore
       let mainRoleRead = main.map { read($0, kAXRoleAttribute) }
       let mainRole = mainRoleRead?.value as? String
       let axMenu = role == "AXMenu"
+      fact?("focusedMenu", role == "AXMenu"); fact?("menuShown", menuShown); fact?("focusedWindowPresent", focusedWindow != nil)
+      fact?("menuShownOther", DesktopWindowVisibility.otherMenuShown(listed, pid: Int(pid), own: Int(getpid()), display: CGDisplayBounds(display.id)))
+      // Read only when the app names no focused window or names a menu as it.
+      if (focusedWindow == nil || role == "AXMenu") && input { fact?("inputMainWindow", mainRole == "AXWindow") }
+      // With no focused window and no menu, an inline field of the app may have the keyboard: the name of a file that
+      // Finder edits. Its parent is the app, and it lies over the main window.
+      // How Accessibility answered these reads: one with no answer means the field state is not known.
+      var inlineField = false, fieldAnswer = DesktopAXRead.value
+      if focusedWindow == nil, !menuShown, input {
+        let keyboard = read(app, kAXFocusedUIElementAttribute)
+        var answers: [DesktopAXRead?] = [keyboard.answer]
+        if let field = element(keyboard.value) {
+          let role = read(field, kAXRoleAttribute), parent = read(field, kAXParentAttribute)
+          let parentRole = element(parent.value).map { read($0, kAXRoleAttribute) }
+          let place = framed(field), mainPlace = main.map(framed)
+          answers += [role.answer, parent.answer, parentRole?.answer, place.answer, mainPlace?.answer]
+          inlineField = DesktopWindowVisibility.inlineField(role: role.value as? String, parentRole: parentRole?.value as? String,
+            frame: place.frame, main: mainPlace?.frame)
+        }
+        fieldAnswer = DesktopAXRead.worst(answers)
+      }
       // Only Accessibility failed: what this read still saw goes to the caller with the reason.
       func unread(_ reason: String) -> NavigationSurface? {
         diagnostic?(reason)
@@ -1277,21 +1312,9 @@ import TaskPanelCore
           let title = main.map { read($0, kAXTitleAttribute) }, minimized = main.map { read($0, kAXMinimizedAttribute) }
           report?(DesktopUnreadSurface(reason: reason, windows: quartz, axMenu: axMenu, axTitle: title?.value as? String,
             axMinimized: minimized?.value as? Bool, focus: focusRead.answer,
-            main: DesktopAXRead.worst([mainRead?.answer, mainRoleRead?.answer, title?.answer, minimized?.answer])))
+            main: DesktopAXRead.worst([mainRead?.answer, mainRoleRead?.answer, title?.answer, minimized?.answer]), field: fieldAnswer))
         }
         return nil
-      }
-      fact?("focusedMenu", role == "AXMenu"); fact?("menuShown", menuShown); fact?("focusedWindowPresent", focusedWindow != nil)
-      fact?("menuShownOther", DesktopWindowVisibility.otherMenuShown(listed, pid: Int(pid), own: Int(getpid()), display: CGDisplayBounds(display.id)))
-      // Read only when the app names no focused window or names a menu as it.
-      if (focusedWindow == nil || role == "AXMenu") && input { fact?("inputMainWindow", mainRole == "AXWindow") }
-      // With no focused window and no menu, an inline field of the app may have the keyboard: the name of a file that
-      // Finder edits. Its parent is the app, and it lies over the main window.
-      var inlineField = false
-      if focusedWindow == nil, !menuShown, input, let field = element(value(app, kAXFocusedUIElementAttribute)) {
-        inlineField = DesktopWindowVisibility.inlineField(role: value(field, kAXRoleAttribute) as? String,
-          parentRole: element(value(field, kAXParentAttribute)).flatMap { value($0, kAXRoleAttribute) as? String },
-          frame: frame(field), main: main.flatMap(frame))
       }
       let focused: AXUIElement
       switch DesktopWindowVisibility.inputWindow(focused: focusedWindow != nil, focusedRole: role, mainRole: mainRole, input: input,

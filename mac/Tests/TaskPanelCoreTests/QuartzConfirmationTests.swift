@@ -35,9 +35,10 @@ final class QuartzConfirmationTests: XCTestCase {
       .map { DesktopQuartzReference(anchor: $0, title: title, titleRead: titleRead) }
   }
   private func unread(_ reason: String, _ list: DesktopQuartzRead? = nil, axMenu: Bool = false, title: String? = nil,
-                      minimized: Bool? = nil, focus: DesktopAXRead = .absent, main: DesktopAXRead = .absent) -> DesktopUnreadSurface {
+                      minimized: Bool? = nil, focus: DesktopAXRead = .absent, main: DesktopAXRead = .absent,
+                      field: DesktopAXRead = .absent) -> DesktopUnreadSurface {
     DesktopUnreadSurface(reason: reason, windows: list ?? self.list(), axMenu: axMenu, axTitle: title, axMinimized: minimized,
-                         focus: focus, main: main)
+                         focus: focus, main: main, field: field)
   }
   private func stands(_ read: DesktopUnreadSurface, held: DesktopQuartzReference?, for use: DesktopQuartzConfirmation.Use = .look) -> Seen? {
     DesktopQuartzConfirmation.surface(nil, unread: read, reference: Seen(), held: held, for: use)
@@ -174,6 +175,40 @@ final class QuartzConfirmationTests: XCTestCase {
     XCTAssertEqual(DesktopQuartzConfirmation.use(places: 2, dragEnds: (source: false, target: false)), .pointing)
     XCTAssertEqual(DesktopQuartzConfirmation.use(places: 1), .pointing)
     XCTAssertEqual(DesktopQuartzConfirmation.use(places: 0), .accessibilityOnly)
+  }
+
+  func testATimeoutInTheReadOfTheInlineFieldRefusesConfirmation() {
+    // Finder renames a file: the read of the element with the keyboard, its kind, its parent or its place gave no
+    // answer, so the read cannot tell an open name field from none. A click there would commit the name.
+    XCTAssertNil(stands(unread(unavailable, focus: .absent, main: .value, field: .failed), held: held(), for: .pointing))
+    XCTAssertNil(stands(unread(unavailable, focus: .absent, main: .value, field: .failed), held: held()))
+    // No element has the keyboard (kAXErrorNoValue), or every read of it answered: the read may stand.
+    XCTAssertEqual(stands(unread(unavailable, focus: .absent, main: .value, field: .absent), held: held(), for: .pointing), Seen())
+    XCTAssertEqual(stands(unread(unavailable, focus: .absent, main: .value, field: .value), held: held(), for: .pointing), Seen())
+  }
+
+  func testKeysNeedALookThatAccessibilityCheckedOnBothSides() {
+    // The window list confirmed one read of the look: a click may rest on it, a key, typed text or a paste may not.
+    XCTAssertFalse(DesktopQuartzConfirmation.permits(.accessibilityOnly, lookConfirmed: true))
+    XCTAssertTrue(DesktopQuartzConfirmation.permits(.pointing, lookConfirmed: true))
+    XCTAssertTrue(DesktopQuartzConfirmation.permits(.look, lookConfirmed: true))
+    XCTAssertTrue(DesktopQuartzConfirmation.permits(.accessibilityOnly, lookConfirmed: false))
+    // A drag whose drop the tree does not name counts as keys here too.
+    XCTAssertFalse(DesktopQuartzConfirmation.permits(DesktopQuartzConfirmation.use(places: 2, dragEnds: (source: false, target: nil)),
+                                                     lookConfirmed: true))
+  }
+
+  func testTheDefaultsOfAReadAreTheSafeOnes() throws {
+    // A read that does not say how Accessibility answered, and a reference that does not say a title was read, never
+    // confirm a surface.
+    let anchor = try XCTUnwrap(DesktopQuartzConfirmation.anchor(windowID: 40, windows: list(), axMenu: false))
+    let plain = DesktopUnreadSurface(reason: unavailable, windows: list())
+    XCTAssertEqual(plain.focus, .failed)
+    XCTAssertEqual(plain.main, .failed)
+    XCTAssertEqual(plain.field, .failed)
+    XCTAssertFalse(DesktopQuartzReference(anchor: anchor, title: "Inbox").titleRead)
+    XCTAssertFalse(DesktopQuartzConfirmation.stands(plain, for: DesktopQuartzReference(anchor: anchor, title: "Inbox", titleRead: true)))
+    XCTAssertFalse(DesktopQuartzConfirmation.stands(unread(unavailable), for: DesktopQuartzReference(anchor: anchor, title: "Inbox")))
   }
 
   func testAConfirmedReadStillAnswersToTheLease() {
