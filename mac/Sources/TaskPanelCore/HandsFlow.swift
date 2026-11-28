@@ -145,7 +145,7 @@ public struct HandsOwnerWatch: Equatable, Sendable {
   /// When the hands last posted an event of their own, for the trace, and the last key or modifier among them, for
   /// the read of the keys while the tap is blind.
   public private(set) var ownPost: Double?, ownKey: Double?
-  /// macOS guarded the keyboard at a check since the HID system was last read with the guard off.
+  /// macOS guarded the keyboard at a check or a poll since the HID system was last read with the guard off.
   private var blind = false
   /// Seconds after a key that the hands posted in which the last key of the HID system is that key.
   public static let ownKeyWindow = 0.5
@@ -234,12 +234,21 @@ public struct HandsOwnerWatch: Equatable, Sendable {
     if key { ownKey = max(ownKey ?? time, time) }
   }
   /// `secureInput`: macOS guards the keyboard at this check, so the tap sees no key. True when the HID system is read
-  /// for the person's keys (`sawKeys`): the guard is on now, or it was on at an earlier check and this is the first
-  /// check since it turned off, so that keys typed while the tap was blind still count.
+  /// for the person's keys (`sawKeys`): the guard is on now, or it was on at an earlier check or poll (`poll`) and this
+  /// is the first check since it turned off, so that keys typed while the tap was blind still count.
   public mutating func readsHiddenKeys(secureInput: Bool) -> Bool {
     if secureInput { blind = true; return true }
     defer { blind = false }
     return blind
+  }
+  /// The poll of Escape runs every `HandsGate.escapePoll` seconds while the tap listens, also between two commands,
+  /// when no check runs. `secureInput`: macOS guards the keyboard at this poll. While it does, the poll reads the
+  /// person's keys from the HID system (`keyIdle`, see `sawKeys`), and the first check after the guard drops reads them
+  /// again (`readsHiddenKeys`). So keys typed while the tap is blind count, also when the guard is off again at the
+  /// next check. True when a key counted for the command that runs, or that ran last.
+  @discardableResult public mutating func poll(at time: Double, secureInput: Bool, keyIdle: () -> Double?) -> Bool {
+    guard secureInput, readsHiddenKeys(secureInput: true) else { return false }
+    return sawKeys(at: time, keyIdle: keyIdle())
   }
   /// The tap stopped listening, or a new run began: what the tap saw before says nothing about later. The posts of
   /// the hands still reset the idle time of the HID system, so they stay.

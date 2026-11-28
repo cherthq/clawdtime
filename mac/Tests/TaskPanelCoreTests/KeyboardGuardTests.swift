@@ -371,6 +371,35 @@ final class KeyboardGuardTests: XCTestCase {
     XCTAssertTrue(watch.acted)
   }
 
+  /// After a command the presentation can stop its heartbeat, and no check runs until the next command. The poll of
+  /// Escape still runs every 0.1 s while the tap listens, and it reads the keys while the guard is on.
+  func testKeysUnderAGuardBetweenTwoCommandsHoldTheNextInputAlsoWhenTheGuardIsOffAgain() {
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    watch.begin(at: 1, input: false)
+    watch.looked(began: 1)
+    watch.begin(at: 2, input: true)
+    XCTAssertFalse(watch.acted)
+    // A password field takes the keyboard at 3 s. The last key went down before the run: it does not count.
+    XCTAssertFalse(watch.poll(at: 3.0, secureInput: true, keyIdle: { 40 }))
+    // The person types at 3.5 s, and the field closes at 4 s.
+    XCTAssertTrue(watch.poll(at: 3.6, secureInput: true, keyIdle: { 0.1 }))
+    XCTAssertFalse(watch.poll(at: 4.1, secureInput: false, keyIdle: { 0.6 }), "the tap sees the keys again")
+    // The next command: its check reads the HID system once more, as the guard was on since the last check.
+    XCTAssertTrue(watch.readsHiddenKeys(secureInput: false))
+    watch.sawKeys(at: 6, keyIdle: 2.5)
+    watch.begin(at: 6, input: true)
+    XCTAssertTrue(watch.acted, "the keys under the guard hold the next input")
+    // With no key under the guard, the next input goes.
+    var quiet = HandsOwnerWatch()
+    quiet.listen(at: 0)
+    quiet.begin(at: 1, input: false)
+    quiet.looked(began: 1)
+    XCTAssertFalse(quiet.poll(at: 3.0, secureInput: true, keyIdle: { 40 }))
+    quiet.begin(at: 6, input: true)
+    XCTAssertFalse(quiet.acted)
+  }
+
   func testTheHIDSystemIsReadWhileTheTapIsBlindAndOnceAfter() {
     var watch = HandsOwnerWatch()
     XCTAssertFalse(watch.readsHiddenKeys(secureInput: false))

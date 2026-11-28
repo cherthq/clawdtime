@@ -155,9 +155,12 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   /// after it. The first check after the guard drops still reads, for the keys typed while the tap was blind.
   func readUnseenKeys() {
     guard tap != nil, owner.readsHiddenKeys(secureInput: secureInput) else { return }
-    let idle = KeyboardGuard.keyIdle(keyDown: CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown),
-                                     flagsChanged: CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .flagsChanged))
-    owner.sawKeys(at: now, keyIdle: idle)
+    owner.sawKeys(at: now, keyIdle: Self.keyIdle())
+  }
+  /// The seconds since a key of the keyboard last went down or a modifier changed, as the HID system tells them.
+  private static func keyIdle() -> Double? {
+    KeyboardGuard.keyIdle(keyDown: CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown),
+                          flagsChanged: CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .flagsChanged))
   }
   /// A command begins at `time`. For a look, what the person did before it does not count. For a command that
   /// sends input, what the person did during the run counts. A key that the tap could not see is read first, so
@@ -503,14 +506,17 @@ private func handsTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
   }
   /// While the tap listens, a run is active. While macOS also guards the keyboard, the tap sees no Escape, so the
   /// state of the key in the HID system is read every `HandsGate.escapePoll` seconds. A hold of `HandsGate.escapeHold`
-  /// is Stop, as at the tap. Only the key state is read: nothing is posted.
+  /// is Stop, as at the tap. The same poll reads when the person last pressed a key (`HandsOwnerWatch.poll`): between
+  /// two commands no other check may run. Only the HID state is read: nothing is posted.
   private func pollEscape() {
     escapePoll?.cancel()
     escapePoll = Task { @MainActor [weak self] in
       var hold = EscapeHoldWatch()
       while !Task.isCancelled {
         guard let input = self, input.tap != nil else { return }
-        if input.secureInput {
+        let secure = input.secureInput
+        input.owner.poll(at: input.now, secureInput: secure, keyIdle: { Self.keyIdle() })
+        if secure {
           if hold.poll(at: input.now, down: CGEventSource.keyState(.hidSystemState, key: KeyCombo.escapeKey)) { input.onEscapeHold?() }
         } else {
           hold.reset()
