@@ -159,28 +159,19 @@ final class OwnerInputTests: XCTestCase {
 
   func testTheEventsOfTheHandsNeverHoldARunInWhichNoLookForgives() {
     var watch = HandsOwnerWatch()
-    // The last input of a device came long before the run.
-    var device = -150.0
     watch.listen(at: 0)
     for step in 0..<8 {
       let look = 1 + Double(step) * 2
       watch.begin(at: look, input: false)
-      // macOS makes events with no mark during the look: their idle time points at the last device input.
-      XCTAssertFalse(watch.saw(at: look + 0.1, mark: 0, hidIdle: look + 0.1 - device))
       watch.looked(began: look)
       watch.begin(at: look + 1, input: true)
       XCTAssertFalse(watch.acted, "the click of step \(step)")
-      // The hands press and let go: each event has the mark and resets the idle time of the HID system.
+      // The hands press and let go: each event has the mark.
       for post in [look + 1.2, look + 1.25] {
-        device = post
         watch.posted(at: post, key: false)
         XCTAssertFalse(watch.saw(at: post, mark: HandsOwnerWatch.handsMark, hidIdle: 0))
       }
-      // An event of macOS for the click, 30 ms later and read late, with no mark.
-      XCTAssertFalse(watch.saw(at: look + 1.28, mark: 0, hidIdle: 0.03))
-      XCTAssertFalse(watch.saw(at: look + 1.9, mark: 0, hidIdle: look + 1.9 - device))
       // A key of the hands, then a read of the HID system in the window of that key.
-      device = look + 1.5
       watch.posted(at: look + 1.5, key: true)
       XCTAssertFalse(watch.sawKeys(at: look + 1.8, keyIdle: 0.3))
       XCTAssertFalse(watch.acted, "the posts of step \(step)")

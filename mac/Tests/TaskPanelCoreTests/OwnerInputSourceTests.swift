@@ -138,23 +138,32 @@ final class OwnerInputSourceTests: XCTestCase {
     }
   }
 
-  func testAnEventOfMacOSJustAfterAPostOfTheHandsIsNotThePerson() {
+  /// The Mac, 28 Nov: in about 90 minutes of runs with the trace on, the tap saw no event with no mark that the hands
+  /// did not cause, except the pointer moves of the safety test. So an event with no mark is the person's, also just
+  /// after a post of the hands: only the mark tells an event of the hands.
+  func testAnEventWithNoMarkJustAfterAPostOfTheHandsIsThePerson() {
     var mac = MeasuredMac()
     mac.watch.listen(at: 0)
     mac.watch.begin(at: 1, input: true)
-    // The hands click at 1.5 s, and macOS makes an event for the click 30 ms later, with no mark.
     mac.hands(at: 1.5)
-    XCTAssertFalse(mac.madeByTheMac(at: 1.53))
-    XCTAssertFalse(mac.watch.acted, "a click of the hands, then an event of macOS")
-    // A key of the hands, and an event of macOS that the tap reads late but within the slack of the key.
-    mac.hands(at: 2.0, key: true)
-    XCTAssertFalse(mac.madeByTheMac(at: 2.4))
-    XCTAssertFalse(mac.watch.acted, "a key of the hands, then an event of macOS")
-    // The next command, which rests on a look after the posts, starts clean too.
-    mac.watch.begin(at: 3, input: false)
-    mac.watch.looked(began: 3)
-    mac.watch.begin(at: 4, input: true)
-    XCTAssertFalse(mac.watch.acted)
+    XCTAssertFalse(mac.watch.acted, "a click of the hands")
+    // An event with no mark 30 ms after the click. The idle time points at the post: it counts.
+    XCTAssertTrue(mac.madeByTheMac(at: 1.53))
+    XCTAssertTrue(mac.watch.acted)
+    // Just before a post and just after it, as the HID system can tell it.
+    var watch = HandsOwnerWatch()
+    watch.listen(at: 0)
+    watch.begin(at: 1, input: true)
+    watch.posted(at: 2.0, key: false)
+    XCTAssertTrue(watch.saw(at: 2.05, mark: 0, hidIdle: 0.1), "1.95 s: just before the post")
+    XCTAssertTrue(watch.saw(at: 2.09, mark: 0, hidIdle: 0), "2.09 s: just after the post")
+    // A key of the hands, and an event with no mark that the tap reads 0.4 s later.
+    var key = MeasuredMac()
+    key.watch.listen(at: 0)
+    key.watch.begin(at: 1, input: true)
+    key.hands(at: 2.0, key: true)
+    XCTAssertTrue(key.madeByTheMac(at: 2.4))
+    XCTAssertTrue(key.watch.acted)
   }
 
   func testRealInputAfterThePostsOfTheHandsIsThePerson() {
@@ -162,9 +171,8 @@ final class OwnerInputSourceTests: XCTestCase {
     mac.watch.listen(at: 0)
     mac.watch.begin(at: 1, input: true)
     mac.hands(at: 1.5)
-    mac.madeByTheMac(at: 1.53)
     XCTAssertFalse(mac.watch.acted)
-    // The person moves the mouse at 2 s, well after the last post of the hands.
+    // The person moves the mouse at 2 s.
     XCTAssertTrue(mac.person(at: 2.0))
     XCTAssertTrue(mac.watch.acted)
     // Read late, the input keeps its own time and still counts.
@@ -176,25 +184,67 @@ final class OwnerInputSourceTests: XCTestCase {
     XCTAssertTrue(late.watch.acted)
   }
 
-  func testTheSlackOfAPostCountsOnBothSides() {
-    // The HID system can take the posted event a moment before the clock is read after the post.
-    var watch = HandsOwnerWatch()
-    watch.listen(at: 0)
-    watch.begin(at: 1, input: true)
-    watch.posted(at: 2.0, key: false)
-    XCTAssertFalse(watch.saw(at: 2.05, mark: 0, hidIdle: 0.1), "1.95 s: just before the post")
-    XCTAssertFalse(watch.saw(at: 2.09, mark: 0, hidIdle: 0), "2.09 s: in the slack")
-    XCTAssertFalse(watch.acted)
-    XCTAssertTrue(watch.saw(at: 2.2, mark: 0, hidIdle: 0), "2.2 s: after the slack")
-    // Forgetting what the tap saw keeps the posts: they still reset the idle time.
+  func testForgettingWhatTheTapSawKeepsTheKeysOfTheHands() {
+    // The posts of the hands still reset the idle time of the HID system, so a new run keeps them for the read of
+    // the keys while the tap is blind (`sawKeys`). An event with no mark of the new run counts at once.
     var kept = HandsOwnerWatch()
     kept.listen(at: 0)
-    kept.posted(at: 5, key: false)
+    kept.posted(at: 5, key: true)
     kept.forget()
+    XCTAssertEqual(kept.ownKey, 5)
     kept.listen(at: 4.9)
     kept.begin(at: 4.95, input: true)
-    XCTAssertFalse(kept.saw(at: 5.05, mark: 0, hidIdle: 0.04))
+    XCTAssertFalse(kept.sawKeys(at: 5.3, keyIdle: 0.3), "the key of the hands at 5 s")
     XCTAssertFalse(kept.acted)
+    XCTAssertTrue(kept.saw(at: 5.05, mark: 0, hidIdle: 0.04))
+    XCTAssertTrue(kept.acted)
+  }
+
+  // MARK: the person's click during typed text
+
+  /// The hands type text as `HandsInput.type` does: each step is a key down and a key up with the mark, 4 ms apart, a
+  /// Return is a key press and a wait of 50 ms, and before each step the typing stops when the person acted.
+  private struct Typing {
+    var mac = MeasuredMac()
+    var clock = 10.0
+    /// The steps that went out.
+    var sent: [TypingStep] = []
+    /// Types `text`. `person` is the time of the person's click, read by the tap when it comes.
+    mutating func type(_ text: String, personAt person: Double) -> Bool {
+      var clicked = false
+      for step in TypingPlan.steps(text, perStep: 8) {
+        if !clicked, clock >= person { clicked = true; mac.person(at: person, late: clock - person) }
+        if mac.watch.acted { return false }
+        switch step {
+        case .text: mac.hands(at: clock, key: true); mac.hands(at: clock + 0.0005, key: true)
+        case .key: mac.hands(at: clock, key: true); mac.hands(at: clock + 0.01, key: true); clock += 0.06
+        }
+        sent.append(step)
+        clock += 0.004
+      }
+      return true
+    }
+  }
+
+  func testAClickOfThePersonDuringALongTypeCountsAndStopsTheTyping() {
+    var typing = Typing()
+    typing.mac.watch.listen(at: 0)
+    typing.mac.watch.begin(at: 10, input: true)
+    // A long text with a Return at the end. The person clicks into another field 40 ms after the typing began,
+    // 4 ms or less after the last key of the hands.
+    let text = String(repeating: "Example text for the field. ", count: 20) + "\n"
+    XCTAssertFalse(typing.type(text, personAt: 10.04), "the typing stops")
+    XCTAssertTrue(typing.mac.watch.acted, "the click counts")
+    // The rest of the text and the Return never went.
+    XCTAssertLessThan(typing.sent.count, 12)
+    XCTAssertFalse(typing.sent.contains(.key(KeyCombo.returnKey)))
+    // A drag or a scroll of the person during the posts of the hands counts the same way.
+    var scroll = MeasuredMac()
+    scroll.watch.listen(at: 0)
+    scroll.watch.begin(at: 1, input: true)
+    for tick in 0..<10 { scroll.hands(at: 1.2 + Double(tick) * 0.008) }
+    XCTAssertTrue(scroll.person(at: 1.25, late: 0.003))
+    XCTAssertTrue(scroll.watch.acted)
   }
 
   func testAnIdleTimeThatCannotBeReadCountsAsThePerson() {
