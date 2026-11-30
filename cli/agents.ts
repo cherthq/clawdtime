@@ -199,7 +199,8 @@ const stateSources: Partial<Record<AgentKind, string>> = {
   "claude-code":
     "exact. Claude Code reports its own status: working, permission prompt, question, idle.",
   pi: "turn state, read from the session file: working or idle.",
-  dexter: "turn state, read from the session file: working or idle.",
+  dexter:
+    "turn state, read from the session file: working or idle. Each pane of a parallel subagent call: the state of its task, from the pane's log.",
 };
 
 function doctor(

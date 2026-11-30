@@ -59,10 +59,25 @@ about an agent. With no evidence the state is Unknown.
 | Claude Code        | Its own status record for each process, then `claude agents --json`                                       | Exact: working, permission prompt, question, idle  |
 | Codex              | Its session file. With the hook: hook events                                                              | Turn state. Approval prompts only with the hook    |
 | pi, dexter         | The last message of the session file                                                                      | Turn state: working or idle                        |
+| dexter subagents   | The log of each pane of a parallel subagent call                                                          | Task state: working, done, failed, interrupted     |
 | Other agents found | Amp, Gemini CLI, opencode, aider, Cursor Agent, goose, Crush, Qwen Code, Copilot CLI, Droid: process only | Found, placed and focused. The state shows Unknown |
 
 Evidence has a time. The newest evidence wins. At the same instant, the agent's
 own report wins over what is read from its files.
+
+A pi or dexter session takes its name from its newest `session_info` record,
+which `--name` and the rename command write.
+
+### dexter subagent panes
+
+A parallel dexter subagent call shows each task in a tmux pane that runs
+`dexter __subagent-pane`. The dexter that started the call writes a log for
+each pane. The board lists each pane as a background session of that dexter
+(`spawnedBy` is its session id) and reads the task's state from the log. Its
+name is the task's agent and its place in the call, such as `worker 2/4`. The
+task's text is never read out. A click opens the pane. Nothing is typed into a
+pane: it only shows the task. The watcher tells when a task fails. Its finish
+is the news of the dexter that started it.
 
 Claude Code background sessions have no terminal. They come from
 `claude agents --json` and cannot be brought forward.
@@ -226,6 +241,8 @@ found, placed and focused.
   Two sessions of the same agent that resume old sessions in one folder can be
   matched to each other's file.
 - pi and dexter show turn state only. A pi extension can add exact states later.
+  A dexter session that is not in tmux is typed into and focused as its
+  terminal allows: Ghostty before 1.4 gets the application, not the tab.
 - Tab selection in Terminal, iTerm2 and Ghostty 1.4 is covered by tests with a
   recorded command runner. It has not been run against those applications. The
   tmux path and the application path are run for real.

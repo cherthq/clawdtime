@@ -342,6 +342,20 @@ export function piEvidence(
   return null;
 }
 
+/**
+ * The name of a pi or dexter session: its newest session_info record, which
+ * `--name` and the rename command write. An empty name clears it. The tail is
+ * read first; a name that was set early is found in the head of the file.
+ */
+export function piName(tail: string | null, head: string | null) {
+  for (const text of [tail, head]) {
+    if (!text?.includes('"session_info"')) continue;
+    for (const record of lastRecords(text))
+      if (record.type === "session_info") return cleanName(record.name);
+  }
+  return null;
+}
+
 export function observePi(
   system: System,
   agentHome: string,
@@ -377,8 +391,178 @@ export function observePi(
     for (const [pid, file] of assigned) {
       const tail = system.readTail(file.path, 262_144);
       const evidence = tail === null ? null : piEvidence(tail, file.mtimeMs);
-      if (evidence) result.set(pid, { evidence: [evidence] });
+      const name = piName(
+        tail,
+        tail?.includes('"session_info"')
+          ? null
+          : system.readHead(file.path, 65_536),
+      );
+      if (evidence || name)
+        result.set(pid, { evidence: evidence ? [evidence] : [], name });
     }
+  }
+  return result;
+}
+
+// ------------------------------------------------------- dexter subagent panes
+
+/**
+ * dexter runs each task of a parallel subagent call in its own process with
+ * no terminal, and shows it in a tmux pane that runs
+ * `dexter __subagent-pane <log>`. The dexter that started the call writes the
+ * log: a start record (the task's agent, its place in the call, the pid of
+ * that dexter), then one record for each step, then an end record.
+ */
+const paneCommand =
+  /(?:^|\s)__subagent-pane\s+(\/.*\/dexter-tmux-panes-[A-Za-z0-9_-]{1,64}\/task-\d{1,4}\.jsonl)$/;
+
+/** The log that a dexter subagent pane shows, read from the pane's command line. */
+export const dexterPaneLog = (command: string) =>
+  paneCommand.exec(command.trim())?.[1] ?? null;
+
+export interface PaneFacts {
+  evidence: StateEvidence | null;
+  /** The task's agent and its place in the call, such as "worker 2/4". Never the task's text. */
+  name: string | null;
+  /** The dexter that started the call. */
+  parentPid: number | null;
+  /** When that dexter wrote the start record. */
+  startAt: number | null;
+}
+
+const paneAgent = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/;
+
+/** The first record of a pane log. The task's text and label are never kept. */
+export function dexterPaneStart(line: string | null) {
+  const record = object(parse(line));
+  if (record?.type !== "start") return null;
+  const agent =
+    typeof record.agent === "string" && paneAgent.test(record.agent)
+      ? record.agent
+      : null;
+  const place =
+    typeof record.label === "string"
+      ? /^(\d{1,4})\/(\d{1,4}) /.exec(record.label)
+      : null;
+  const at = place ? `${place[1]}/${place[2]}` : null;
+  const parentPid =
+    typeof record.parentPid === "number" &&
+    Number.isInteger(record.parentPid) &&
+    record.parentPid > 1 &&
+    record.parentPid < 2 ** 31
+      ? record.parentPid
+      : null;
+  return {
+    name: agent
+      ? at
+        ? `${agent} ${at}`
+        : agent
+      : at
+        ? `subagent ${at}`
+        : null,
+    parentPid,
+    startAt: epoch(record.at),
+  };
+}
+
+const paneSteps = new Set([
+  "run",
+  "text",
+  "thinking",
+  "tool_end",
+  "retry",
+  "notice",
+]);
+const paneEnds: Record<string, StateDetail> = {
+  completed: "turn_complete",
+  failed: "turn_failed",
+  aborted: "turn_interrupted",
+};
+
+/** The last step of a pane log decides the state. Text is never read out. */
+export function dexterPaneEvidence(
+  tail: string,
+  mtimeMs: number,
+): StateEvidence | null {
+  const evidence = (
+    state: StateEvidence["state"],
+    detail: StateDetail,
+    since: number | null,
+  ) =>
+    ({
+      state,
+      detail,
+      since,
+      source: "transcript",
+      at: since ?? mtimeMs,
+      // The log changes with every step, also in the middle of a task.
+      alive: Math.floor(Math.max(since ?? 0, mtimeMs)),
+    }) satisfies StateEvidence;
+  let working: StateDetail | null = null;
+  for (const record of lastRecords(tail)) {
+    const type = record.type;
+    if (working === null) {
+      if (type === "end") {
+        const detail =
+          typeof record.status === "string" ? paneEnds[record.status] : null;
+        return detail
+          ? evidence("idle", detail, epoch(record.at))
+          : evidence("unknown", "unrecognized", epoch(record.at));
+      }
+      if (type === "tool") working = "tool_running";
+      else if (type === "start" || paneSteps.has(type as string))
+        working = "turn_running";
+      // A record of a newer dexter that this reader does not know.
+      else continue;
+    }
+    // The task began at its run record. A task that waits for a free slot has only its start.
+    if (type === "run" || type === "start")
+      return evidence("working", working, epoch(record.at));
+  }
+  return working ? evidence("working", working, null) : null;
+}
+
+const firstLine = (system: System, path: string) => {
+  for (const bytes of [65_536, 1_048_576]) {
+    const head = system.readHead(path, bytes);
+    if (head === null) return null;
+    const end = head.indexOf("\n");
+    if (end >= 0) return head.slice(0, end);
+    if (head.length < bytes) return head;
+  }
+  return null;
+};
+
+export function observeDexterPanes(
+  system: System,
+  logs: Map<number, string>,
+): Map<number, PaneFacts> {
+  const result = new Map<number, PaneFacts>();
+  for (const [pid, path] of logs) {
+    const stat = system.stat(path);
+    if (!stat?.isFile) {
+      result.set(pid, {
+        evidence: null,
+        name: null,
+        parentPid: null,
+        startAt: null,
+      });
+      continue;
+    }
+    const start = dexterPaneStart(firstLine(system, path));
+    let evidence: StateEvidence | null = null;
+    // An end record carries the task's last reply and can be long: then read more.
+    for (const bytes of [65_536, 1_048_576]) {
+      const tail = system.readTail(path, bytes);
+      evidence = tail === null ? null : dexterPaneEvidence(tail, stat.mtimeMs);
+      if (evidence || tail === null || stat.size <= bytes) break;
+    }
+    result.set(pid, {
+      evidence,
+      name: start?.name ?? null,
+      parentPid: start?.parentPid ?? null,
+      startAt: start?.startAt ?? null,
+    });
   }
   return result;
 }

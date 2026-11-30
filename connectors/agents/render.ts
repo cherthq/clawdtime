@@ -52,15 +52,18 @@ export function where(session: AgentSession) {
   const tmux = terminal.tmux
     ? `tmux ${terminal.tmux.session}:${terminal.tmux.window}.${terminal.tmux.pane}`
     : null;
+  // A background session that shows in a tmux pane, such as a task of a
+  // parallel dexter call, still has that place.
+  const background = tmux ? `background · ${tmux}` : "background";
   // A session of a remote Mac: the Mac first, then its place on that Mac.
   if (session.host)
     return [
       `on ${session.host}`,
-      session.mode === "background" ? "background" : (tmux ?? terminal.tty),
+      session.mode === "background" ? background : (tmux ?? terminal.tty),
     ]
       .filter(Boolean)
       .join(" · ");
-  if (session.mode === "background") return "background";
+  if (session.mode === "background") return background;
   if (terminal.remote) return `remote ${terminal.tty ?? ""}`.trim();
   return (
     [terminal.app, tmux ?? terminal.tty].filter(Boolean).join(" · ") || "-"
