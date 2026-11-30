@@ -522,9 +522,13 @@ export class Watcher {
         if (session.detail === "turn_failed")
           raise("failed", session, endedAt, { workedMs, cause: "error" });
         // An interrupt is the person's own act. Short work ends with no word.
+        // A task that another session runs in the background, such as one
+        // pane of a parallel dexter call, is part of that session's work: its
+        // end is that session's news, and only its failure is news of its own.
         else if (
           session.detail !== "turn_interrupted" &&
-          workedMs >= rules.finishedSeconds * 1000
+          workedMs >= rules.finishedSeconds * 1000 &&
+          !(session.mode === "background" && session.spawnedBy !== null)
         )
           raise("finished", session, endedAt, { workedMs });
       }

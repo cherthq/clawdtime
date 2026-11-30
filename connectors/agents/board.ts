@@ -4,12 +4,15 @@ import {
   claudeEvidence,
   claudeListing,
   cleanName,
+  dexterPaneLog,
   observeClaude,
   observeCodex,
+  observeDexterPanes,
   observePi,
   reduce,
   type Candidate,
   type Observations,
+  type PaneFacts,
 } from "./evidence.js";
 import {
   ancestors,
@@ -49,6 +52,24 @@ const signOfLife = (evidence: { alive?: number }[], now: number) => {
 
 const projectName = (cwd: string | null, home: string) =>
   !cwd ? "-" : cwd === home ? "~" : (basename(cwd) || "/").slice(0, 120);
+
+/**
+ * The dexter that started a pane's task: the pid that its log names, when that
+ * process is a dexter session on the board that had started by then. A pid
+ * that a newer process took over is never named.
+ */
+function paneParent(
+  pane: PaneFacts,
+  found: Map<number, Candidate>,
+  paneLogs: Map<number, string>,
+) {
+  if (pane.parentPid === null || paneLogs.has(pane.parentPid)) return undefined;
+  const parent = found.get(pane.parentPid);
+  if (parent?.kind !== "dexter") return undefined;
+  const started = parent.process.startedAt;
+  if (started === null || pane.startAt === null) return undefined;
+  return started <= pane.startAt + 2000 ? parent.process : undefined;
+}
 
 /** Longest wait first, longest run first, most recently finished first. */
 export function order(left: AgentSession, right: AgentSession) {
@@ -146,8 +167,29 @@ export class BoardScanner {
     for (const candidate of candidates)
       candidate.cwd = directories.get(candidate.process.pid) ?? null;
 
+    // A pane of a parallel dexter call shows one task that its dexter runs.
+    // Its own log is its state; a session file is never matched to it.
+    const paneLogs = new Map<number, string>();
+    for (const candidate of candidates) {
+      const log =
+        candidate.kind === "dexter" && !candidate.headless
+          ? dexterPaneLog(candidate.process.command)
+          : null;
+      if (log) paneLogs.set(candidate.process.pid, log);
+    }
+    const panes = observeDexterPanes(system, paneLogs);
+    const paneObservations: Observations = new Map();
+    for (const [pid, pane] of panes)
+      paneObservations.set(pid, {
+        evidence: pane.evidence ? [pane.evidence] : [],
+        name: pane.name,
+      });
     const of = (...kinds: string[]) =>
-      candidates.filter((candidate) => kinds.includes(candidate.kind));
+      candidates.filter(
+        (candidate) =>
+          kinds.includes(candidate.kind) &&
+          !paneLogs.has(candidate.process.pid),
+      );
     const observations: Observations = new Map();
     for (const reader of [
       observeClaude(system, of("claude-code"), () => this.claude(0)),
@@ -159,6 +201,7 @@ export class BoardScanner {
       ),
       observePi(system, join(system.home, ".dexter", "agent"), of("dexter")),
       observeHooks(system, tree, candidates),
+      paneObservations,
     ])
       for (const [pid, observation] of reader) {
         const known = observations.get(pid);
@@ -176,9 +219,12 @@ export class BoardScanner {
       const observation = observations.get(process.pid);
       const state = reduce(observation?.evidence ?? [], now);
       const terminal = locate(tree, tmux, process);
-      const parent = ancestors(tree, process.pid).find((ancestor) =>
-        found.has(ancestor.pid),
-      );
+      const pane = panes.get(process.pid);
+      const parent = pane
+        ? paneParent(pane, found, paneLogs)
+        : ancestors(tree, process.pid).find((ancestor) =>
+            found.has(ancestor.pid),
+          );
       return {
         id: sessionId(process.pid, process.startedAt),
         pid: process.pid,
@@ -188,7 +234,11 @@ export class BoardScanner {
         name: observation?.name ?? null,
         project: projectName(candidate.cwd, system.home),
         cwd: candidate.cwd?.slice(0, 4096) ?? null,
-        mode: candidate.headless ? "headless" : "interactive",
+        mode: candidate.headless
+          ? "headless"
+          : pane
+            ? "background"
+            : "interactive",
         state: state.state,
         detail: state.detail,
         since: state.since,
