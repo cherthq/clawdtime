@@ -17,20 +17,26 @@ struct ChatModel {
 
 private final class ChatFlippedView: NSView { override var isFlipped: Bool { true } }
 
+/// The ground of the person's words. It is drawn, not set on a layer: a color set on a layer is fixed at
+/// the moment it is set, in the theme that was current then, and after a switch of the theme it stayed
+/// cream under words that had turned near white. A drawn ground takes the panel's theme at every draw.
+/// The pressed fill stands apart from the panel in both themes; the plain fill was lost in the dark one.
+private final class ChatBubbleView: NSView {
+  override func draw(_ dirtyRect: NSRect) {
+    Theme.color(.fillPressed).setFill()
+    NSBezierPath(roundedRect: bounds, xRadius: min(16, bounds.height / 2), yRadius: min(16, bounds.height / 2)).fill()
+  }
+}
+
 /// One message. The person's words sit in a bubble on the right; ClawdTime's are plain text on the left.
 private final class ChatRowView: NSView {
   init(text: String, mine: Bool, via: String, faded: Bool = false) {
     super.init(frame: .zero)
-    let label = Theme.label(text, font: Theme.sans(13.5), lines: 0)
+    let label = Theme.label(text, font: Theme.sans(14), lines: 0)
     label.isSelectable = true; label.allowsEditingTextAttributes = false
-    label.preferredMaxLayoutWidth = mine ? 262 : 322
+    label.preferredMaxLayoutWidth = mine ? 276 : 322
     label.alphaValue = faded ? 0.6 : 1
-    let bubble = NSView()
-    if mine {
-      bubble.wantsLayer = true
-      bubble.layer?.cornerRadius = 16; bubble.layer?.cornerCurve = .continuous
-      bubble.layer?.backgroundColor = Theme.color(.fill).cgColor
-    }
+    let bubble = mine ? ChatBubbleView() : NSView()
     bubble.addSubview(label); addSubview(bubble)
     for view in [label, bubble] as [NSView] { view.translatesAutoresizingMaskIntoConstraints = false }
     let inset: CGFloat = mine ? 12 : 0
@@ -53,12 +59,15 @@ private final class ChatRowView: NSView {
     setAccessibilityLabel((mine ? "You: " : "ClawdTime: ") + text)
   }
   required init?(coder: NSCoder) { fatalError("Unavailable") }
-  override func viewDidChangeEffectiveAppearance() {
-    super.viewDidChangeEffectiveAppearance()
-    for bubble in subviews where bubble.layer?.cornerRadius == 16 {
-      effectiveAppearance.performAsCurrentDrawingAppearance { bubble.layer?.backgroundColor = Theme.color(.fill).cgColor }
-    }
-  }
+}
+
+/// One row that the chat wants to show: what it holds, whose words they are (nil: the answer buttons),
+/// whether it takes the full width, and how to make it when it does not show yet.
+private struct ChatRow {
+  let key: String
+  let side: Bool?
+  let fill: Bool
+  let make: () -> NSView
 }
 
 /// What shows while ClawdTime works on its answer: the breathing dots and a few plain words, so the wait is never a blank.
@@ -133,6 +142,8 @@ final class ChatView: NSView, SheetContent {
   private let foot = NSStackView()
   private let noticeRow = NSView()
   private var shown: [String] = []
+  /// The rows that show, by what they hold: a row is made once and kept while its message shows.
+  private var rowViews: [String: NSView] = [:]
   private var model = ChatModel()
   private static let starters = ["Find a USB-C charger under 30 dollars", "What is on my calendar today?", "Read my newest unread email"]
   /// The answers under the last message, as the buttons show them.
@@ -163,7 +174,9 @@ final class ChatView: NSView, SheetContent {
     content.detachesHiddenViews = true
     document.addSubview(content); content.translatesAutoresizingMaskIntoConstraints = false
     document.translatesAutoresizingMaskIntoConstraints = false
-    scroll.documentView = document; scroll.drawsBackground = false; scroll.hasVerticalScroller = false; scroll.borderType = .noBorder
+    scroll.documentView = document; scroll.drawsBackground = false; scroll.borderType = .noBorder
+    // A thin scroller shows while the person scrolls, so it is clear that more of the conversation is above.
+    scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.scrollerStyle = .overlay
 
     send = IconButton(symbol: "arrow.up", label: "Send", diameter: 30, target: self, action: #selector(sendPressed))
     talk = IconButton(symbol: "waveform", label: "Talk to ClawdTime", diameter: 30, target: self, action: #selector(talkPressed))
@@ -250,7 +263,43 @@ final class ChatView: NSView, SheetContent {
     }
   }
 
+  /// The person reads at the end of the conversation, or all of it fits.
+  private var atEnd: Bool {
+    let clip = scroll.contentView.bounds
+    return document.bounds.height <= clip.height || clip.maxY >= document.bounds.height - 24
+  }
+
+  /// Puts the rows in order. A row that shows already stays as it is, so a new message makes and
+  /// measures only its own row. One speaker's rows stand close; a new speaker starts with more room.
+  private func place(_ wanted: [ChatRow]) {
+    var next: [String: NSView] = [:]
+    let views = wanted.map { row in
+      let view = rowViews[row.key] ?? row.make()
+      next[row.key] = view
+      return view
+    }
+    let keep = Set(views.map(ObjectIdentifier.init))
+    for view in rows.arrangedSubviews where !keep.contains(ObjectIdentifier(view)) {
+      rows.removeArrangedSubview(view); view.removeFromSuperview()
+    }
+    for (index, view) in views.enumerated() {
+      if index < rows.arrangedSubviews.count, rows.arrangedSubviews[index] === view { continue }
+      let fresh = view.superview !== rows
+      if !fresh { rows.removeArrangedSubview(view) }
+      rows.insertArrangedSubview(view, at: index)
+      if fresh, wanted[index].fill { view.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true }
+    }
+    for index in views.indices.dropLast() {
+      let upper = wanted[index].side, lower = wanted[index + 1].side
+      // Answer buttons sit under their question; after them, and between speakers, the turn changes.
+      let gap: CGFloat = lower == nil ? 8 : upper == nil || upper != lower ? 18 : 8
+      rows.setCustomSpacing(gap, after: views[index])
+    }
+    rowViews = next
+  }
+
   func render(_ model: ChatModel) {
+    let before = self.model
     self.model = model
     detail.stringValue = !model.connected ? "Not connected. Nothing is sent."
       : model.voice == .listening ? "Listening. Speak, then stop for a moment."
@@ -268,31 +317,45 @@ final class ChatView: NSView, SheetContent {
     if model.voice == .thinking && model.pending == nil { keys.append("thinking") }
     if keys != shown {
       shown = keys
-      for view in rows.arrangedSubviews { rows.removeArrangedSubview(view); view.removeFromSuperview() }
-      func add(_ view: NSView, fill: Bool) {
-        rows.addArrangedSubview(view)
-        if fill { view.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true }
+      // The view follows new words while the person reads at the end, when the person just sent, and
+      // while the chat is put away. A person who scrolled up to read stays where they read.
+      let follow = rowViews.isEmpty || window?.isVisible != true || atEnd || (model.pending != nil && model.pending != before.pending)
+      var wanted: [ChatRow] = []
+      var seen: [String: Int] = [:]
+      func want(_ key: String, side: Bool?, fill: Bool, _ make: @escaping () -> NSView) {
+        let count = seen[key, default: 0]; seen[key] = count + 1
+        wanted.append(ChatRow(key: count == 0 ? key : key + "#" + String(count), side: side, fill: fill, make: make))
       }
-      for message in model.messages.suffix(60) { add(ChatRowView(text: message.text, mine: message.mine, via: message.via), fill: true) }
+      for message in model.messages.suffix(60) {
+        want("message|\(message.role)|\(message.at)|\(message.via)|\(message.text)", side: message.mine, fill: true) {
+          ChatRowView(text: message.text, mine: message.mine, via: message.via)
+        }
+      }
       // The question that ClawdTime just passed on comes with its answers as buttons. One click sends that answer.
       choices = model.pending == nil ? (model.messages.last?.offered ?? []) : []
       if !choices.isEmpty {
-        let picks = NSStackView(); picks.orientation = .vertical; picks.alignment = .leading; picks.spacing = 6
-        for (index, choice) in choices.enumerated() {
-          let shown = choice.count > 44 ? String(choice.prefix(41)) + "..." : choice
-          let chip = PillButton(shown, kind: .secondary, small: true, target: self, action: #selector(choicePressed(_:)))
-          chip.tag = index; chip.toolTip = choice; chip.setAccessibilityLabel("Answer: " + choice)
-          picks.addArrangedSubview(chip)
+        let offered = choices
+        want("choices|\(model.messages.last?.at ?? 0)|" + offered.joined(separator: "\u{1F}"), side: nil, fill: false) {
+          let picks = NSStackView(); picks.orientation = .vertical; picks.alignment = .leading; picks.spacing = 6
+          for (index, choice) in offered.enumerated() {
+            let shown = choice.count > 44 ? String(choice.prefix(41)) + "..." : choice
+            let chip = PillButton(shown, kind: .secondary, small: true, target: self, action: #selector(ChatView.choicePressed(_:)))
+            chip.tag = index; chip.toolTip = choice; chip.setAccessibilityLabel("Answer: " + choice)
+            picks.addArrangedSubview(chip)
+          }
+          return picks
         }
-        add(picks, fill: false)
       }
-      if let pending = model.pending, !heldAlready { add(ChatRowView(text: pending, mine: true, via: "chat", faded: true), fill: true) }
-      if keys.last == "thinking" { add(ThinkingRowView(), fill: false) }
+      if let pending = model.pending, !heldAlready {
+        want("pending|" + pending, side: true, fill: true) { ChatRowView(text: pending, mine: true, via: "chat", faded: true) }
+      }
+      if keys.last == "thinking" { want("thinking", side: false, fill: false) { ThinkingRowView() } }
+      place(wanted)
       ideas.isHidden = !model.messages.isEmpty || model.pending != nil
       onResize?()
-      // The newest words are at the bottom, and the view stays there.
       layoutSubtreeIfNeeded()
-      document.scroll(NSPoint(x: 0, y: max(0, document.bounds.height - scroll.contentView.bounds.height)))
+      // The newest words are at the bottom.
+      if follow { document.scroll(NSPoint(x: 0, y: max(0, document.bounds.height - scroll.contentView.bounds.height))) }
     }
     talk.active = model.voice == .off ? nil : .accentText
     talk.toolTip = model.voice == .off ? "Talk to ClawdTime" : "End the conversation"
