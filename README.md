@@ -2,7 +2,7 @@
 
 <p align="center"><strong>Talk to your Mac. It does the work.</strong></p>
 
-<p align="center">ClawdTime: a computer use agent you can FaceTime. <a href="https://www.trychert.com">Built on Chert</a>.</p>
+<p align="center">ClawdTime: a computer use agent you can FaceTime. <a href="https://chert.dev/facetime">Built on Chert</a>.</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/version-0.4.0-blue" alt="Version 0.4.0">
@@ -75,7 +75,7 @@ step, and the fix when setup still asks.
 - **Memory.** It keeps what you tell it, when you turn memory on.
 - **Your choice of model.** OpenAI, Anthropic, Google Gemini, Mistral, Groq,
   OpenRouter and more, or your own endpoint.
-- **Phone calls (preview).** When a task needs your approval, it calls you once and asks. This needs a phone line from Chert and the source install.
+- **Phone calls (preview).** When a task needs your approval, it calls you once and asks. This needs the source install and a [Chert FaceTime line](SETUP_CLAWDTIME.md).
 - **Coding agents.** It lists the Claude Code and Codex sessions on your Mac,
   answers their requests when you approve, and starts a coding session for a job.
 
